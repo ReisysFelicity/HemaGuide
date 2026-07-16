@@ -7,6 +7,8 @@ Creates clients for three LLM backends:
 - ollama-cloud: Ollama Cloud API (requires OLLAMA_API_KEY)
 """
 
+import json
+
 from openai import OpenAI
 
 OLLAMA_LOCAL_URL = 'http://localhost:11434'
@@ -77,3 +79,53 @@ def is_ollama_cloud(llm_mode: str) -> bool:
         True if ollama-cloud
     """
     return llm_mode == 'ollama-cloud'
+
+
+def coerce_to_text(content) -> str:
+    """Coerce LLM message content of unknown shape into a string.
+
+    Both backends normally return message content as a plain string, but some
+    models and structured-output paths hand back a dict or list (parsed JSON or
+    multi-part content blocks). Returning those unchanged breaks the downstream
+    pipeline, which calls ``.strip()`` / ``json.loads()`` and expects a string.
+    Non-string content is serialized to a JSON string instead of raising
+    AttributeError on a dict.
+
+    Args:
+        content: Raw message content (str, dict, list, None, or other)
+
+    Returns:
+        String representation of the content ('' for None)
+    """
+    if content is None:
+        return ''
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (dict, list)):
+        try:
+            return json.dumps(content, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return str(content)
+    return str(content)
+
+
+def extract_content(response, llm_mode: str) -> str:
+    """Extract message text from an Ollama or OpenAI chat response as a string.
+
+    Centralizes response unwrapping for both backends and guarantees a string
+    return via :func:`coerce_to_text`, so callers can safely ``.strip()`` or
+    ``json.loads()`` the result regardless of which backend or model produced it.
+
+    Args:
+        response: Raw response object from ``client.chat`` (Ollama) or
+            ``client.chat.completions.create`` (OpenAI)
+        llm_mode: Backend mode - selects the unwrapping path
+
+    Returns:
+        Message content as a string ('' when absent)
+    """
+    if is_ollama_client(llm_mode):
+        content = response['message']['content']
+    else:
+        content = response.choices[0].message.content
+    return coerce_to_text(content)

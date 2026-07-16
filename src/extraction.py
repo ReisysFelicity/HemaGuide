@@ -29,7 +29,7 @@ from docx import Document as DocxDocument
 from docx.table import Table
 import yaml
 
-from .llm import create_client, is_ollama_client
+from .llm import create_client, is_ollama_client, extract_content
 from .utils import extract_patient_id, log_result, supports_temperature
 from .mol.cytogenetics import classify_fish_risk
 
@@ -55,7 +55,7 @@ __all__ = [
 # CONSTANTS
 # ============================================================================
 
-DEFAULT_MODEL = "gpt-oss:120b"
+DEFAULT_MODEL = "qwen3:8b"
 DEFAULT_TEMPERATURE = 0.1
 MAX_RETRIES = 2
 DEBUG_DIR = Path('./extracted_data/json_debug')
@@ -716,7 +716,7 @@ def _call_llm(
                     params["options"] = {"temperature": temperature}
 
                 response = client.chat(**params)
-                return response['message']['content'].strip()
+                return extract_content(response, llm_mode).strip()
 
             # OpenAI API
             params = {"model": model, "messages": messages}
@@ -726,7 +726,7 @@ def _call_llm(
                 params["temperature"] = temperature
 
             response = client.chat.completions.create(**params)
-            return response.choices[0].message.content.strip()
+            return extract_content(response, llm_mode).strip()
 
         except Exception as e:
             error_str = str(e)

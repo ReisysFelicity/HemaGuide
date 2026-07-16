@@ -8,6 +8,7 @@ __pycache__/
 # Virtual Environment
 venv/
 .venv/
+HemaGuide_venv/
 
 # Environment
 .env
@@ -30,3 +31,14 @@ coverage.xml
 
 # Frontend build artifacts
 frontend/node_modules/
+
+# Local data, caches & run outputs (may contain patient data — do not commit)
+Input/
+query_input/
+extracted_data/
+enriched_data/
+kb_storage/
+results/
+
+# Local tooling
+.claude/

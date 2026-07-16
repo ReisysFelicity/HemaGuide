@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import requests
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -25,11 +26,19 @@ logger = logging.getLogger(__name__)
 
 # Paths relative to project root
 PROJECT_ROOT = Path(__file__).parent.parent
+
+# Load environment variables from project-root .env (if present)
+load_dotenv(PROJECT_ROOT / '.env')
+
 QUERY_INPUT_DIR = PROJECT_ROOT / 'query_input'
 EXTRACTED_DIR = PROJECT_ROOT / 'extracted_data' / 'query_input'
 RESULTS_DIR = PROJECT_ROOT / 'results' / 'agent_decisions'
 KB_DIR = PROJECT_ROOT / 'kb_storage' / 'chroma_db'
-VENV_PYTHON = Path(os.environ.get('HEMAGUIDE_PYTHON', str(PROJECT_ROOT / 'venv' / 'bin' / 'python')))
+# Interpreter used for spawned pipeline subprocesses. Defaults to the
+# interpreter currently running the backend (i.e. the venv's python when the
+# server is launched via it), so no manual path is needed. Override with the
+# HEMAGUIDE_PYTHON env var if you must point at a different interpreter.
+VENV_PYTHON = Path(os.environ.get('HEMAGUIDE_PYTHON', sys.executable))
 FLOWCHART_SOURCES = PROJECT_ROOT / 'data' / 'onkopedia.json'
 ONKOPEDIA_URL = "https://www.onkopedia.com/de/onkopedia/guidelines/{slug}/@@guideline/html/index.html"
 GERMAN_MONTHS = {
@@ -95,7 +104,7 @@ jobs_lock = asyncio.Lock()
 
 class ProcessRequest(BaseModel):
     llm_mode: str = "ollama-local"
-    decision_model: str = "gpt-oss:120b"
+    decision_model: str = "qwen3:8b"
     files: List[str]
 
 
@@ -456,6 +465,28 @@ async def health_check():
     return {"status": "healthy", "timestamp": datetime.now().isoformat()}
 
 
+@app.get("/api/models")
+async def list_models():
+    """List locally installed Ollama models for the UI dropdown.
+
+    Queries the local Ollama server's /api/tags. Embedding models are filtered
+    out since they cannot serve as decision/chat models. Returns an empty list
+    (with an error note) if Ollama is unreachable, so the UI can degrade gracefully.
+    """
+    ollama_url = os.environ.get('OLLAMA_HOST', 'http://localhost:11434').rstrip('/')
+    if not ollama_url.startswith('http'):
+        ollama_url = f'http://{ollama_url}'
+    try:
+        resp = requests.get(f"{ollama_url}/api/tags", timeout=5)
+        resp.raise_for_status()
+        names = [m.get("name") for m in resp.json().get("models", []) if m.get("name")]
+        models = sorted(n for n in names if 'embed' not in n.lower())
+        return {"models": models}
+    except requests.RequestException as e:
+        logger.warning(f"Could not list Ollama models: {e}")
+        return {"models": [], "error": "Ollama nicht erreichbar"}
+
+
 @app.post("/api/upload", response_model=UploadResponse)
 async def upload_file(file: UploadFile = File(...)):
     """Upload a .docx file to query_input/"""
@@ -593,4 +624,9 @@ if FRONTEND_DIST.exists():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    # Host/port configurable via .env (HEMAGUIDE_HOST / HEMAGUIDE_PORT).
+    # Defaults to localhost-only; set host to 0.0.0.0 to expose on the LAN.
+    host = os.environ.get('HEMAGUIDE_HOST', '127.0.0.1')
+    port = int(os.environ.get('HEMAGUIDE_PORT', '8000'))
+    logger.info(f"HemaGuide server starting on http://{host}:{port}")
+    uvicorn.run(app, host=host, port=port)

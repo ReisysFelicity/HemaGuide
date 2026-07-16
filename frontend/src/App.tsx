@@ -16,7 +16,7 @@ export default function App() {
   // State
   const [config, setConfig] = useState<Config>({
     llmMode: 'ollama-local',
-    decisionModel: 'gpt-oss:120b',
+    decisionModel: 'qwen3:8b',
   });
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   const [status, setStatus] = useState<ProcessingStatus>('idle');
@@ -29,6 +29,23 @@ export default function App() {
   const [result, setResult] = useState<AgentResult | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+
+  // Load locally installed Ollama models for the config dropdown
+  useEffect(() => {
+    api.getModels()
+      .then(list => {
+        setModels(list);
+        if (list.length > 0) {
+          setConfig(prev =>
+            list.includes(prev.decisionModel)
+              ? prev
+              : { ...prev, decisionModel: list.find(m => m.startsWith('qwen3')) ?? list[0] }
+          );
+        }
+      })
+      .catch(() => setModels([]));
+  }, []);
 
   // WebSocket for real-time updates
   useWebSocket(jobId, {
@@ -172,6 +189,7 @@ export default function App() {
               config={config}
               onConfigChange={setConfig}
               disabled={isProcessing}
+              models={models}
             />
 
             <GlassCard className="p-5 flex flex-col" hover={false}>

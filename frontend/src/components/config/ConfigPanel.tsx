@@ -5,14 +5,11 @@ interface ConfigPanelProps {
   config: Config;
   onConfigChange: (config: Config) => void;
   disabled: boolean;
+  models: string[];
 }
 
-const MODELS = [
-  { value: 'gpt-oss:120b', label: 'GPT-OSS 120B (Recommended)' },
-  { value: 'qwen3-next:80b', label: 'Qwen3-Next 80B' },
-];
-
-export function ConfigPanel({ config, onConfigChange, disabled }: ConfigPanelProps) {
+export function ConfigPanel({ config, onConfigChange, disabled, models }: ConfigPanelProps) {
+  const hasModels = models.length > 0;
   return (
     <GlassCard className="p-5" hover={false}>
       <h3 className="text-base font-medium text-slate-800 mb-4 flex items-center gap-2">
@@ -31,20 +28,28 @@ export function ConfigPanel({ config, onConfigChange, disabled }: ConfigPanelPro
           <select
             value={config.decisionModel}
             onChange={e => onConfigChange({ ...config, decisionModel: e.target.value })}
-            disabled={disabled}
-            className={`glass-select ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+            disabled={disabled || !hasModels}
+            className={`glass-select ${disabled || !hasModels ? 'opacity-50 cursor-not-allowed' : ''}`}
           >
-            {MODELS.map(model => (
-              <option key={model.value} value={model.value} className="bg-white text-slate-900">
-                {model.label}
+            {hasModels ? (
+              models.map(model => (
+                <option key={model} value={model} className="bg-white text-slate-900">
+                  {model}
+                </option>
+              ))
+            ) : (
+              <option value="" className="bg-white text-slate-900">
+                Keine Modelle gefunden
               </option>
-            ))}
+            )}
           </select>
         </div>
 
         {/* Info text */}
         <p className="text-xs text-slate-400 pt-2">
-          Local Ollama Server (localhost:11434)
+          {hasModels
+            ? `${models.length} lokale Modelle (Ollama localhost:11434)`
+            : 'Ollama nicht erreichbar — bitte starten (localhost:11434)'}
         </p>
       </div>
     </GlassCard>

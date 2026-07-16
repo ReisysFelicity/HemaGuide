@@ -33,6 +33,11 @@ export async function listFiles(): Promise<string[]> {
   return response.data.files;
 }
 
+export async function getModels(): Promise<string[]> {
+  const response = await api.get<{ models: string[]; error?: string }>('/models');
+  return response.data.models;
+}
+
 export interface FlowchartStatus {
   slug: string;
   name: string;

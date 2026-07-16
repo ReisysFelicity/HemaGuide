@@ -31,7 +31,7 @@ from .vectordb import retrieve_similar_cases, retrieve_gene_matched_cases
 from .pubmed import PubMedRetriever, build_molecular_query, build_pubmed_query
 from .utils import save_prompt, load_prompts, supports_temperature, format_prior_treatments, TREE_BRANCH, TREE_LAST, TREE_CONT
 from .enrichment import enrich_similar_cases
-from .llm import create_client, is_ollama_client
+from .llm import create_client, is_ollama_client, extract_content
 
 # Treatment reranking threshold: candidates scoring below this are excluded
 TREATMENT_SCORE_THRESHOLD = 0.3
@@ -67,10 +67,11 @@ DATA_DIR = Path('./data')
 def _strip_markdown_json(content: str) -> str:
     """Strip markdown code block wrappers from JSON content.
 
-    LLMs often return JSON wrapped in ```json ... ``` blocks.
-    This function extracts the raw JSON for parsing.
+    LLMs often return JSON wrapped in ```json ... ``` blocks. Reasoning models
+    (e.g. qwen3) may additionally prefix a <think>...</think> block before the
+    JSON. This function removes both so the raw JSON can be parsed.
     """
-    cleaned = content.strip()
+    cleaned = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
     if cleaned.startswith("```"):
         parts = cleaned.split("```")
         if len(parts) >= 2:
@@ -307,7 +308,6 @@ Artikel {i} (DOI:{a.get('doi', 'unknown')}, {conference}):
             if supports_temperature(config['decision_model']):
                 params["options"] = {"temperature": 0.1}
             response = client.chat(**params)
-            content = response['message']['content']
         else:
             params = {
                 "model": config['decision_model'],
@@ -317,8 +317,8 @@ Artikel {i} (DOI:{a.get('doi', 'unknown')}, {conference}):
             if supports_temperature(config['decision_model']):
                 params["temperature"] = 0.1
             response = client.chat.completions.create(**params)
-            content = response.choices[0].message.content
 
+        content = extract_content(response, config['llm_mode'])
         save_prompt(case_id, 'context_tailoring', prompt, content,
                     output_dir=prompt_output_dir, model=prompt_model, run_id=prompt_run_id)
         tailored = json.loads(_strip_markdown_json(content))
@@ -426,7 +426,6 @@ def _rerank_by_treatment(
             if supports_temperature(config['decision_model']):
                 params["options"] = {"temperature": 0.1}
             response = client.chat(**params)
-            content = response['message']['content']
         else:
             params = {
                 "model": config['decision_model'],
@@ -436,8 +435,8 @@ def _rerank_by_treatment(
             if supports_temperature(config['decision_model']):
                 params["temperature"] = 0.1
             response = client.chat.completions.create(**params)
-            content = response.choices[0].message.content
 
+        content = extract_content(response, config['llm_mode'])
         save_prompt(case_id or 'unknown', 'treatment_reranking', prompt, content,
                     output_dir=prompt_output_dir, model=prompt_model, run_id=prompt_run_id)
 
@@ -619,7 +618,6 @@ Artikel {i} (DOI:{a.get('doi', 'unknown')}, {conference}):
             if supports_temperature(config['decision_model']):
                 params["options"] = {"temperature": 0.1}
             response = client.chat(**params)
-            content = response['message']['content']
         else:
             params = {
                 "model": config['decision_model'],
@@ -629,8 +627,8 @@ Artikel {i} (DOI:{a.get('doi', 'unknown')}, {conference}):
             if supports_temperature(config['decision_model']):
                 params["temperature"] = 0.1
             response = client.chat.completions.create(**params)
-            content = response.choices[0].message.content
 
+        content = extract_content(response, config['llm_mode'])
         save_prompt(case_id, 'molecular_context_tailoring', prompt, content,
                     output_dir=prompt_output_dir, model=prompt_model, run_id=prompt_run_id)
         tailored = json.loads(_strip_markdown_json(content))
@@ -869,7 +867,6 @@ def _call_molecular_decision(
         if supports_temperature(config['decision_model']):
             params["options"] = {"temperature": 0.3}
         response = client.chat(**params)
-        content = response['message']['content']
     else:
         params = {
             "model": config['decision_model'],
@@ -882,8 +879,8 @@ def _call_molecular_decision(
         if supports_temperature(config['decision_model']):
             params["temperature"] = 0.3
         response = client.chat.completions.create(**params)
-        content = response.choices[0].message.content
 
+    content = extract_content(response, config['llm_mode'])
     save_prompt(case_id, 'decision_molecular', full_prompt, content,
                 output_dir=prompt_output_dir, model=prompt_model, run_id=prompt_run_id)
     return json.loads(_strip_markdown_json(content))

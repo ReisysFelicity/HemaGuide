@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import src
 from src.tools import TOOLS, execute_tool, load_flowchart
 from src.utils import save_prompt, load_prompts, wrap_log_message, format_prior_treatments, TREE_BRANCH, TREE_LAST, TREE_CONT
-from src.llm import create_client, is_ollama_client
+from src.llm import create_client, is_ollama_client, extract_content
 
 load_dotenv()
 
@@ -65,7 +65,7 @@ MODE_CONFIGS = {
         'api_key_env': 'OPENAI_API_KEY',
     },
     'ollama-local': {
-        'default_decision_model': 'gpt-oss:120b',
+        'default_decision_model': 'qwen3:8b',
         'api_key_env': None,
     },
     'ollama-cloud': {
@@ -234,10 +234,7 @@ def run_agent(case: Dict, config: Dict) -> Dict:
         logger.warning("No tool selected, attempting to extract reasoning from response")
 
         # Layer 2: Extract text content from response
-        if is_ollama_client(config['llm_mode']):
-            response_content = response.get('message', {}).get('content', '') or ''
-        else:
-            response_content = response.choices[0].message.content or ''
+        response_content = extract_content(response, config['llm_mode'])
 
         # If meaningful text, use it as reasoning
         if response_content.strip() and len(response_content.strip()) > 30:
@@ -260,7 +257,7 @@ def run_agent(case: Dict, config: Dict) -> Dict:
                     tools=TOOLS
                 )
                 retry_tool_calls = retry_response.get('message', {}).get('tool_calls', [])
-                retry_content = retry_response.get('message', {}).get('content', '') or ''
+                retry_content = extract_content(retry_response, config['llm_mode'])
             else:  # openai
                 retry_response = client.chat.completions.create(
                     model=config['decision_model'],
@@ -269,7 +266,7 @@ def run_agent(case: Dict, config: Dict) -> Dict:
                     tool_choice="required"
                 )
                 retry_tool_calls = retry_response.choices[0].message.tool_calls or []
-                retry_content = retry_response.choices[0].message.content or ''
+                retry_content = extract_content(retry_response, config['llm_mode'])
 
             if retry_tool_calls:
                 # Retry succeeded - parse tool call

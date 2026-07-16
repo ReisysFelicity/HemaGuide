@@ -13,12 +13,13 @@ Output Schema:
 
 import json
 import logging
+import re
 import time
 from typing import Dict, List
 from pathlib import Path
 from datetime import datetime
 import yaml
-from .llm import create_client, is_ollama_client
+from .llm import create_client, is_ollama_client, extract_content
 from .utils import save_prompt, log_result, supports_temperature, format_prior_treatments
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,7 @@ __all__ = [
 # CONSTANTS
 # ============================================================================
 
-DEFAULT_DECISION_MODEL = "gpt-oss:120b"
+DEFAULT_DECISION_MODEL = "qwen3:8b"
 DEFAULT_TEMPERATURE = 0.3
 MAX_RETRIES = 3
 RETRY_DELAY_SECONDS = 1
@@ -449,7 +450,7 @@ def _call_llm_decision(
 
     Args:
         messages: List of message dicts (system + user)
-        model: Model identifier (e.g., 'gpt-oss:120b', 'llama3')
+        model: Model identifier (e.g., 'qwen3:8b', 'gpt-5-nano-2025-08-07')
         llm_mode: Backend mode ('openai', 'ollama-local', 'ollama-cloud')
         llm_api_key: API key for the LLM service
         temperature: Sampling temperature
@@ -475,7 +476,7 @@ def _call_llm_decision(
 
         for attempt in range(MAX_RETRIES):
             response = client.chat(**params)
-            content = response['message']['content']
+            content = extract_content(response, llm_mode)
             if content and content.strip():
                 break
             if attempt < MAX_RETRIES - 1:
@@ -498,7 +499,7 @@ def _call_llm_decision(
 
         for attempt in range(MAX_RETRIES):
             response = client.chat.completions.create(**params)
-            content = response.choices[0].message.content
+            content = extract_content(response, llm_mode)
             if content and content.strip():
                 break
             if attempt < MAX_RETRIES - 1:
@@ -506,7 +507,8 @@ def _call_llm_decision(
         else:
             raise ValueError(f"Empty response after {MAX_RETRIES} attempts")
 
-    # Clean markdown code block wrapper if present
+    # Strip reasoning-model think blocks (e.g. qwen3), then markdown wrapper
+    content = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
     if content.startswith('```'):
         content = content.strip('`').lstrip('json').strip()
 

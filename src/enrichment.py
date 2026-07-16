@@ -20,7 +20,7 @@ from typing import Dict, List, Optional
 import json
 import time
 
-from .llm import create_client, is_ollama_client
+from .llm import create_client, is_ollama_client, extract_content
 from .utils import load_prompts, supports_temperature, sanitize_model_name
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def is_enriched(document: Dict) -> bool:
 def enrich_document(
     document: Dict,
     output_subdir: str,
-    model: str = "gpt-oss:120b",
+    model: str = "qwen3:8b",
     llm_mode: str = None,
     api_key: str = None,
 ) -> Dict:
@@ -158,7 +158,7 @@ def enrich_document(
 
 def enrich_similar_cases(
     similar_cases: List[Dict],
-    model: str = "gpt-oss:120b",
+    model: str = "qwen3:8b",
     llm_mode: str = None,
     api_key: str = None,
 ) -> List[Dict]:
@@ -231,7 +231,7 @@ def _call_llm_plaintext(
                 if supports_temperature(model):
                     ollama_params["options"] = {"temperature": 0.1}
                 response = client.chat(**ollama_params)
-                return response['message']['content'].strip()
+                return extract_content(response, llm_mode).strip()
 
             # OpenAI API
             params = {"model": model, "messages": messages}
@@ -240,7 +240,7 @@ def _call_llm_plaintext(
 
             try:
                 response = client.chat.completions.create(**params)
-                return response.choices[0].message.content.strip()
+                return extract_content(response, llm_mode).strip()
             finally:
                 client.close()
 
