@@ -25,7 +25,6 @@ from dotenv import load_dotenv
 load_dotenv()
 
 logger = logging.getLogger(__name__)
-OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
 
 # Batch processing for large KB builds
 DEFAULT_BATCH_SIZE = 500
@@ -147,17 +146,11 @@ def retrieve_similar_cases(
     if sections is None:
         sections = ['history']
 
-    # Initialize embedding function
-    if api_key == "ollama":
-        embedding_function = embedding_functions.OllamaEmbeddingFunction(
-            model_name=embedding_model,
-            url="http://localhost:11434"
-        )
-    else:
-        embedding_function = embedding_functions.OpenAIEmbeddingFunction(
-            api_key=api_key or OPENAI_API_KEY,
-            model_name=embedding_model
-        )
+    # Initialize embedding function (local Ollama)
+    embedding_function = embedding_functions.OllamaEmbeddingFunction(
+        model_name=embedding_model,
+        url="http://localhost:11434"
+    )
 
     try:
         client = chromadb.PersistentClient(path=str(db_path), settings=Settings(anonymized_telemetry=False))
@@ -381,16 +374,10 @@ def _get_or_create_collection(
         settings=Settings(anonymized_telemetry=False)
     )
 
-    if api_key == 'ollama':
-        embedding_function = embedding_functions.OllamaEmbeddingFunction(
-            url="http://localhost:11434",
-            model_name=embedding_model
-        )
-    else:
-        embedding_function = embedding_functions.OpenAIEmbeddingFunction(
-            api_key=api_key or OPENAI_API_KEY,
-            model_name=embedding_model
-        )
+    embedding_function = embedding_functions.OllamaEmbeddingFunction(
+        url="http://localhost:11434",
+        model_name=embedding_model
+    )
 
     return client.get_or_create_collection(
         name=collection_name,

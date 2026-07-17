@@ -31,7 +31,7 @@ from .vectordb import retrieve_similar_cases, retrieve_gene_matched_cases
 from .pubmed import PubMedRetriever, build_molecular_query, build_pubmed_query
 from .utils import save_prompt, load_prompts, supports_temperature, format_prior_treatments, TREE_BRANCH, TREE_LAST, TREE_CONT
 from .enrichment import enrich_similar_cases
-from .llm import create_client, is_ollama_client, extract_content
+from .llm import create_client, extract_content
 
 # Treatment reranking threshold: candidates scoring below this are excluded
 TREATMENT_SCORE_THRESHOLD = 0.3
@@ -142,7 +142,7 @@ def _can_apply_criterion(code: str, applied_codes: set) -> bool:
     return not bool(excluded_by & applied_codes)  # No intersection with blockers
 
 # ============================================================================
-# TOOL DEFINITIONS (for OpenAI tool calling)
+# TOOL DEFINITIONS (for Ollama tool calling)
 # ============================================================================
 
 TOOLS = [
@@ -299,24 +299,14 @@ Artikel {i} (DOI:{a.get('doi', 'unknown')}, {conference}):
     try:
         client = create_client(config['llm_mode'], config['llm_api_key'])
 
-        if is_ollama_client(config['llm_mode']):
-            params = {
-                "model": config['decision_model'],
-                "messages": [{"role": "user", "content": prompt}],
-                "format": "json"
-            }
-            if supports_temperature(config['decision_model']):
-                params["options"] = {"temperature": 0.1}
-            response = client.chat(**params)
-        else:
-            params = {
-                "model": config['decision_model'],
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"}
-            }
-            if supports_temperature(config['decision_model']):
-                params["temperature"] = 0.1
-            response = client.chat.completions.create(**params)
+        params = {
+            "model": config['decision_model'],
+            "messages": [{"role": "user", "content": prompt}],
+            "format": "json"
+        }
+        if supports_temperature(config['decision_model']):
+            params["options"] = {"temperature": 0.1}
+        response = client.chat(**params)
 
         content = extract_content(response, config['llm_mode'])
         save_prompt(case_id, 'context_tailoring', prompt, content,
@@ -417,24 +407,14 @@ def _rerank_by_treatment(
 
         client = create_client(config['llm_mode'], config['llm_api_key'])
 
-        if is_ollama_client(config['llm_mode']):
-            params = {
-                "model": config['decision_model'],
-                "messages": [{"role": "user", "content": prompt}],
-                "format": "json"
-            }
-            if supports_temperature(config['decision_model']):
-                params["options"] = {"temperature": 0.1}
-            response = client.chat(**params)
-        else:
-            params = {
-                "model": config['decision_model'],
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"}
-            }
-            if supports_temperature(config['decision_model']):
-                params["temperature"] = 0.1
-            response = client.chat.completions.create(**params)
+        params = {
+            "model": config['decision_model'],
+            "messages": [{"role": "user", "content": prompt}],
+            "format": "json"
+        }
+        if supports_temperature(config['decision_model']):
+            params["options"] = {"temperature": 0.1}
+        response = client.chat(**params)
 
         content = extract_content(response, config['llm_mode'])
         save_prompt(case_id or 'unknown', 'treatment_reranking', prompt, content,
@@ -609,24 +589,14 @@ Artikel {i} (DOI:{a.get('doi', 'unknown')}, {conference}):
     try:
         client = create_client(config['llm_mode'], config['llm_api_key'])
 
-        if is_ollama_client(config['llm_mode']):
-            params = {
-                "model": config['decision_model'],
-                "messages": [{"role": "user", "content": prompt}],
-                "format": "json"
-            }
-            if supports_temperature(config['decision_model']):
-                params["options"] = {"temperature": 0.1}
-            response = client.chat(**params)
-        else:
-            params = {
-                "model": config['decision_model'],
-                "messages": [{"role": "user", "content": prompt}],
-                "response_format": {"type": "json_object"}
-            }
-            if supports_temperature(config['decision_model']):
-                params["temperature"] = 0.1
-            response = client.chat.completions.create(**params)
+        params = {
+            "model": config['decision_model'],
+            "messages": [{"role": "user", "content": prompt}],
+            "format": "json"
+        }
+        if supports_temperature(config['decision_model']):
+            params["options"] = {"temperature": 0.1}
+        response = client.chat(**params)
 
         content = extract_content(response, config['llm_mode'])
         save_prompt(case_id, 'molecular_context_tailoring', prompt, content,
@@ -780,7 +750,7 @@ def _build_molecular_prompt(
     Note: Full articles and cases are NOT included - only the synthesized insights.
     This keeps the prompt focused on Horak criteria as dominant evidence.
 
-    Returns OpenAI-compatible messages list.
+    Returns a chat messages list.
     """
     if prompts_config is None:
         prompts_config = _load_molecular_prompts()
@@ -858,27 +828,14 @@ def _call_molecular_decision(
 
     client = create_client(config['llm_mode'], config['llm_api_key'])
 
-    if is_ollama_client(config['llm_mode']):
-        params = {
-            "model": config['decision_model'],
-            "messages": messages,
-            "format": "json"
-        }
-        if supports_temperature(config['decision_model']):
-            params["options"] = {"temperature": 0.3}
-        response = client.chat(**params)
-    else:
-        params = {
-            "model": config['decision_model'],
-            "messages": messages,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": prompts_config['json_schema']
-            }
-        }
-        if supports_temperature(config['decision_model']):
-            params["temperature"] = 0.3
-        response = client.chat.completions.create(**params)
+    params = {
+        "model": config['decision_model'],
+        "messages": messages,
+        "format": "json"
+    }
+    if supports_temperature(config['decision_model']):
+        params["options"] = {"temperature": 0.3}
+    response = client.chat(**params)
 
     content = extract_content(response, config['llm_mode'])
     save_prompt(case_id, 'decision_molecular', full_prompt, content,

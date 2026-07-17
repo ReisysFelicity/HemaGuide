@@ -4,8 +4,8 @@ HemaGuide
 Routes cases to GUIDELINE, ADVANCED, or MOLECULAR mode based on case complexity.
 
 Usage:
-    python agent.py                       # Default: ollama-local
-    python agent.py --llm-mode openai     # OpenAI
+    python agent.py                          # Default: ollama-local
+    python agent.py --llm-mode ollama-cloud  # Ollama Cloud
 """
 
 import logging
@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 import src
 from src.tools import TOOLS, execute_tool, load_flowchart
 from src.utils import save_prompt, load_prompts, wrap_log_message, format_prior_treatments, TREE_BRANCH, TREE_LAST, TREE_CONT
-from src.llm import create_client, is_ollama_client, extract_content
+from src.llm import create_client, extract_content
 
 load_dotenv()
 
@@ -60,12 +60,8 @@ KB_STORAGE_DIR = Path('./kb_storage')
 
 # Mode configurations (matching plain_llm.py for consistency)
 MODE_CONFIGS = {
-    'openai': {
-        'default_decision_model': 'gpt-5-nano-2025-08-07',
-        'api_key_env': 'OPENAI_API_KEY',
-    },
     'ollama-local': {
-        'default_decision_model': 'qwen3:8b',
+        'default_decision_model': 'gpt-oss:20b',
         'api_key_env': None,
     },
     'ollama-cloud': {
@@ -191,43 +187,33 @@ def run_agent(case: Dict, config: Dict) -> Dict:
     # Call LLM with tools
     client = create_client(config['llm_mode'], config['llm_api_key'])
 
-    if is_ollama_client(config['llm_mode']):
-        try:
-            response = client.chat(
-                model=config['decision_model'],
-                messages=messages,
-                tools=TOOLS
-            )
-            tool_calls = response.get('message', {}).get('tool_calls', [])
-        except Exception as e:
-            error_msg = str(e)
-            if 'error parsing tool call' in error_msg:
-                logger.warning(f"Ollama tool-call parse error, attempting recovery...")
-                recovered_name, recovered_args = _recover_tool_call_from_error(error_msg)
-                if recovered_name:
-                    logger.info(f"  {TREE_BRANCH} Recovered tool call: {recovered_name}")
-                    routing_response = json.dumps({"tool": recovered_name, "args": recovered_args, "recovered": True}, indent=2, ensure_ascii=False)
-                    save_prompt(case_id, 'routing', full_prompt, routing_response,
-                                output_dir=prompt_output_dir, model=prompt_model, run_id=prompt_run_id)
-                    mode_map = {'decide_with_guideline': 'GUIDELINE', 'decide_advanced': 'ADVANCED', 'decide_molecular': 'MOLECULAR'}
-                    mode = mode_map.get(recovered_name, recovered_name)
-                    reason = ' '.join(recovered_args.get('reasoning', 'N/A').split())
-                    reason_short = reason[:80] + "..." if len(reason) > 80 else reason
-                    logger.info(f"  {TREE_BRANCH} Mode: {mode} [recovered] ({reason_short})")
-                    return execute_tool(recovered_name, recovered_args, case, config)
-                else:
-                    raise
-            else:
-                raise
-
-    else:  # openai
-        response = client.chat.completions.create(
+    try:
+        response = client.chat(
             model=config['decision_model'],
             messages=messages,
-            tools=TOOLS,
-            tool_choice="required"
+            tools=TOOLS
         )
-        tool_calls = response.choices[0].message.tool_calls or []
+        tool_calls = response.get('message', {}).get('tool_calls', [])
+    except Exception as e:
+        error_msg = str(e)
+        if 'error parsing tool call' in error_msg:
+            logger.warning(f"Ollama tool-call parse error, attempting recovery...")
+            recovered_name, recovered_args = _recover_tool_call_from_error(error_msg)
+            if recovered_name:
+                logger.info(f"  {TREE_BRANCH} Recovered tool call: {recovered_name}")
+                routing_response = json.dumps({"tool": recovered_name, "args": recovered_args, "recovered": True}, indent=2, ensure_ascii=False)
+                save_prompt(case_id, 'routing', full_prompt, routing_response,
+                            output_dir=prompt_output_dir, model=prompt_model, run_id=prompt_run_id)
+                mode_map = {'decide_with_guideline': 'GUIDELINE', 'decide_advanced': 'ADVANCED', 'decide_molecular': 'MOLECULAR'}
+                mode = mode_map.get(recovered_name, recovered_name)
+                reason = ' '.join(recovered_args.get('reasoning', 'N/A').split())
+                reason_short = reason[:80] + "..." if len(reason) > 80 else reason
+                logger.info(f"  {TREE_BRANCH} Mode: {mode} [recovered] ({reason_short})")
+                return execute_tool(recovered_name, recovered_args, case, config)
+            else:
+                raise
+        else:
+            raise
 
     # Parse tool call with multi-layer fallback
     if not tool_calls:
@@ -250,35 +236,21 @@ def run_agent(case: Dict, config: Dict) -> Dict:
             ]
 
             # Retry API call
-            if is_ollama_client(config['llm_mode']):
-                retry_response = client.chat(
-                    model=config['decision_model'],
-                    messages=retry_messages,
-                    tools=TOOLS
-                )
-                retry_tool_calls = retry_response.get('message', {}).get('tool_calls', [])
-                retry_content = extract_content(retry_response, config['llm_mode'])
-            else:  # openai
-                retry_response = client.chat.completions.create(
-                    model=config['decision_model'],
-                    messages=retry_messages,
-                    tools=TOOLS,
-                    tool_choice="required"
-                )
-                retry_tool_calls = retry_response.choices[0].message.tool_calls or []
-                retry_content = extract_content(retry_response, config['llm_mode'])
+            retry_response = client.chat(
+                model=config['decision_model'],
+                messages=retry_messages,
+                tools=TOOLS
+            )
+            retry_tool_calls = retry_response.get('message', {}).get('tool_calls', [])
+            retry_content = extract_content(retry_response, config['llm_mode'])
 
             if retry_tool_calls:
                 # Retry succeeded - parse tool call
                 tc = retry_tool_calls[0]
-                if is_ollama_client(config['llm_mode']):
-                    tool_name = tc.get('function', {}).get('name', 'decide_with_guideline')
-                    tool_args = tc.get('function', {}).get('arguments', {})
-                    if isinstance(tool_args, str):
-                        tool_args = json.loads(tool_args)
-                else:
-                    tool_name = tc.function.name
-                    tool_args = json.loads(tc.function.arguments)
+                tool_name = tc.get('function', {}).get('name', 'decide_with_guideline')
+                tool_args = tc.get('function', {}).get('arguments', {})
+                if isinstance(tool_args, str):
+                    tool_args = json.loads(tool_args)
                 logger.info(f"Retry succeeded: {tool_name}")
             else:
                 # Layer 3 failed - use final fallback
@@ -291,14 +263,10 @@ def run_agent(case: Dict, config: Dict) -> Dict:
                 }
     else:
         tc = tool_calls[0]
-        if is_ollama_client(config['llm_mode']):
-            tool_name = tc.get('function', {}).get('name', 'decide_with_guideline')
-            tool_args = tc.get('function', {}).get('arguments', {})
-            if isinstance(tool_args, str):
-                tool_args = json.loads(tool_args)
-        else:
-            tool_name = tc.function.name
-            tool_args = json.loads(tc.function.arguments)
+        tool_name = tc.get('function', {}).get('name', 'decide_with_guideline')
+        tool_args = tc.get('function', {}).get('arguments', {})
+        if isinstance(tool_args, str):
+            tool_args = json.loads(tool_args)
 
     # Save routing prompt
     routing_response = json.dumps({"tool": tool_name, "args": tool_args}, indent=2, ensure_ascii=False)
@@ -330,21 +298,18 @@ Examples:
     # Process all queries with local Ollama (default)
     python agent.py
 
-    # Process with OpenAI
-    python agent.py --llm-mode openai
-
     # Process with Ollama Cloud
     python agent.py --llm-mode ollama-cloud
 
     # Use custom decision model
-    python agent.py --llm-mode openai --decision-model gpt-5-nano-2025-08-07
+    python agent.py --decision-model qwen3:8b
 
     # Adjust number of similar cases for ADVANCED mode
     python agent.py --n-similar-cases 5
         """
     )
 
-    parser.add_argument('--llm-mode', choices=['openai', 'ollama-local', 'ollama-cloud'],
+    parser.add_argument('--llm-mode', choices=['ollama-local', 'ollama-cloud'],
                        default='ollama-local',
                        help='LLM backend mode (default: ollama-local)')
     parser.add_argument('--decision-model',

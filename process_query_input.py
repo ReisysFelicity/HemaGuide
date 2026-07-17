@@ -4,9 +4,9 @@ Process Query Input Documents
 Extracts .docx files from query_input/ and caches structured data in extracted_data/.
 
 Usage:
-    python process_query_input.py                     # Default: ollama-local
-    python process_query_input.py --llm-mode openai   # OpenAI
-    python process_query_input.py --force-extract     # Force re-extraction
+    python process_query_input.py                          # Default: ollama-local
+    python process_query_input.py --llm-mode ollama-cloud  # Ollama Cloud
+    python process_query_input.py --force-extract          # Force re-extraction
 """
 
 import logging
@@ -33,12 +33,8 @@ EXTRACTED_DATA_DIR = Path('./extracted_data')
 
 # Mode configurations (keys match build_kb.py for consistency)
 MODE_CONFIGS = {
-    'openai': {
-        'default_extraction_model': 'gpt-5-nano-2025-08-07',
-        'api_key_env': 'OPENAI_API_KEY',
-    },
     'ollama-local': {
-        'default_extraction_model': 'qwen3:8b',
+        'default_extraction_model': 'gpt-oss:20b',
         'api_key_env': None,  # Uses 'ollama' literal
     },
     'ollama-cloud': {
@@ -136,9 +132,6 @@ Examples:
     # Extract all queries with local Ollama (default)
     python process_query_input.py
 
-    # Extract with OpenAI
-    python process_query_input.py --llm-mode openai
-
     # Extract with Ollama Cloud
     python process_query_input.py --llm-mode ollama-cloud
 
@@ -147,7 +140,7 @@ Examples:
         """
     )
 
-    parser.add_argument('--llm-mode', choices=['openai', 'ollama-local', 'ollama-cloud'],
+    parser.add_argument('--llm-mode', choices=['ollama-local', 'ollama-cloud'],
                        default='ollama-local',
                        help='LLM backend mode (default: ollama-local)')
     parser.add_argument('--extraction-model',

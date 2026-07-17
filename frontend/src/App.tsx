@@ -16,7 +16,7 @@ export default function App() {
   // State
   const [config, setConfig] = useState<Config>({
     llmMode: 'ollama-local',
-    decisionModel: 'qwen3:8b',
+    decisionModel: 'gpt-oss:20b',
   });
   const [uploadedFiles, setUploadedFiles] = useState<string[]>([]);
   const [status, setStatus] = useState<ProcessingStatus>('idle');
@@ -40,7 +40,7 @@ export default function App() {
           setConfig(prev =>
             list.includes(prev.decisionModel)
               ? prev
-              : { ...prev, decisionModel: list.find(m => m.startsWith('qwen3')) ?? list[0] }
+              : { ...prev, decisionModel: list.find(m => m.startsWith('gpt-oss')) ?? list[0] }
           );
         }
       })

@@ -104,7 +104,7 @@ jobs_lock = asyncio.Lock()
 
 class ProcessRequest(BaseModel):
     llm_mode: str = "ollama-local"
-    decision_model: str = "qwen3:8b"
+    decision_model: str = "gpt-oss:20b"
     files: List[str]
 
 

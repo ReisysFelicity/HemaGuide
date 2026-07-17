@@ -474,13 +474,12 @@ def get_cache_path(input_path: Path, cache_dir: Path) -> Path:
 
 
 def supports_temperature(model: str) -> bool:
-    """Check if model supports custom temperature values.
+    """Whether a custom temperature can be passed for the model.
 
-    Note: This list needs periodic updates as new OpenAI models are released.
-    Current models that don't support temperature: gpt-5, o1, o3, o4 series.
+    All supported Ollama models accept a temperature option, so this always
+    returns True. Kept as a hook in case a future model needs an exception.
     """
-    no_temp_models = ('gpt-5', 'o1', 'o3', 'o4')
-    return not any(m in model.lower() for m in no_temp_models)
+    return True
 
 
 def validate_query_extractions(

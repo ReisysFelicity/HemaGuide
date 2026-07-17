@@ -1,35 +1,33 @@
 """
 LLM Client Factory
 
-Creates clients for three LLM backends:
-- openai: OpenAI API (requires OPENAI_API_KEY)
+Creates clients for two Ollama backends:
 - ollama-local: Local Ollama server at localhost:11434
 - ollama-cloud: Ollama Cloud API (requires OLLAMA_API_KEY)
 """
 
 import json
 
-from openai import OpenAI
+from ollama import Client
 
 OLLAMA_LOCAL_URL = 'http://localhost:11434'
 OLLAMA_CLOUD_URL = 'https://ollama.com'
 
 
 def create_client(llm_mode: str, api_key: str = None):
-    """Create LLM client based on mode.
+    """Create an Ollama client based on mode.
 
     Args:
-        llm_mode: Backend mode - 'openai', 'ollama-local', or 'ollama-cloud'
-        api_key: API key (required for openai and ollama-cloud modes)
+        llm_mode: Backend mode - 'ollama-local' or 'ollama-cloud'
+        api_key: API key (required for ollama-cloud mode)
 
     Returns:
-        OpenAI client (for openai) or Ollama Client (for ollama-local/ollama-cloud)
+        Ollama Client for the requested backend
 
     Raises:
-        ValueError: If api_key is required but not provided
+        ValueError: If the mode is unknown or a required api_key is missing
     """
     if llm_mode == 'ollama-cloud':
-        from ollama import Client
         if not api_key:
             raise ValueError("API key required for ollama-cloud mode")
         return Client(
@@ -37,12 +35,11 @@ def create_client(llm_mode: str, api_key: str = None):
             headers={'Authorization': f"Bearer {api_key}"}
         )
     elif llm_mode == 'ollama-local':
-        from ollama import Client
         return Client(host=OLLAMA_LOCAL_URL)
-    else:  # openai
-        if not api_key:
-            raise ValueError("API key required for openai mode")
-        return OpenAI(api_key=api_key)
+    else:
+        raise ValueError(
+            f"Unsupported llm_mode: {llm_mode!r}. Use 'ollama-local' or 'ollama-cloud'."
+        )
 
 
 def is_ollama_mode(llm_mode: str) -> bool:
@@ -109,23 +106,18 @@ def coerce_to_text(content) -> str:
     return str(content)
 
 
-def extract_content(response, llm_mode: str) -> str:
-    """Extract message text from an Ollama or OpenAI chat response as a string.
+def extract_content(response, llm_mode: str = None) -> str:
+    """Extract message text from an Ollama chat response as a string.
 
-    Centralizes response unwrapping for both backends and guarantees a string
-    return via :func:`coerce_to_text`, so callers can safely ``.strip()`` or
-    ``json.loads()`` the result regardless of which backend or model produced it.
+    Centralizes response unwrapping and guarantees a string return via
+    :func:`coerce_to_text`, so callers can safely ``.strip()`` or
+    ``json.loads()`` the result regardless of which model produced it.
 
     Args:
-        response: Raw response object from ``client.chat`` (Ollama) or
-            ``client.chat.completions.create`` (OpenAI)
-        llm_mode: Backend mode - selects the unwrapping path
+        response: Raw response object from ``client.chat`` (Ollama)
+        llm_mode: Unused; kept for call-site compatibility
 
     Returns:
         Message content as a string ('' when absent)
     """
-    if is_ollama_client(llm_mode):
-        content = response['message']['content']
-    else:
-        content = response.choices[0].message.content
-    return coerce_to_text(content)
+    return coerce_to_text(response['message']['content'])

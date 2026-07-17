@@ -19,7 +19,7 @@ from typing import Dict, List
 from pathlib import Path
 from datetime import datetime
 import yaml
-from .llm import create_client, is_ollama_client, extract_content
+from .llm import create_client, extract_content
 from .utils import save_prompt, log_result, supports_temperature, format_prior_treatments
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ __all__ = [
 # CONSTANTS
 # ============================================================================
 
-DEFAULT_DECISION_MODEL = "qwen3:8b"
+DEFAULT_DECISION_MODEL = "gpt-oss:20b"
 DEFAULT_TEMPERATURE = 0.3
 MAX_RETRIES = 3
 RETRY_DELAY_SECONDS = 1
@@ -237,7 +237,7 @@ def generate_decision(
         pubmed_synthesis: Synthesis from PubMed articles (ADVANCED mode)
         crossref_synthesis: Synthesis from CrossRef articles (ADVANCED mode)
         synthesis_meta: Dict with n_cases, n_pubmed, n_crossref counts
-        llm_mode: Backend mode ('openai', 'ollama-local', 'ollama-cloud')
+        llm_mode: Backend mode ('ollama-local', 'ollama-cloud')
         llm_api_key: LLM API key
         decision_model: Model identifier
         temperature: Sampling temperature
@@ -344,7 +344,7 @@ def generate_plain_decision(
 
     Args:
         input_case: Query document with sections
-        llm_mode: Backend mode ('openai', 'ollama-local', 'ollama-cloud')
+        llm_mode: Backend mode ('ollama-local', 'ollama-cloud')
         llm_api_key: LLM API key
         decision_model: Model identifier
         temperature: Sampling temperature
@@ -401,7 +401,7 @@ def generate_context_decision(
         pubmed_synthesis: Synthesis from PubMed articles (ADVANCED mode)
         crossref_synthesis: Synthesis from CrossRef articles (ADVANCED mode)
         synthesis_meta: Dict with n_cases, n_pubmed, n_crossref counts
-        llm_mode: Backend mode ('openai', 'ollama-local', 'ollama-cloud')
+        llm_mode: Backend mode ('ollama-local', 'ollama-cloud')
         llm_api_key: LLM API key
         decision_model: Model identifier
         temperature: Sampling temperature
@@ -445,17 +445,16 @@ def _call_llm_decision(
     """
     Make LLM call for decision generation with retry logic.
 
-    Provides unified interface for OpenAI and Ollama backends with
-    JSON schema enforcement and automatic retry on empty responses.
+    Uses the Ollama backend with JSON output and automatic retry on empty
+    responses.
 
     Args:
         messages: List of message dicts (system + user)
-        model: Model identifier (e.g., 'qwen3:8b', 'gpt-5-nano-2025-08-07')
-        llm_mode: Backend mode ('openai', 'ollama-local', 'ollama-cloud')
+        model: Model identifier (e.g., 'gpt-oss:20b', 'qwen3:8b')
+        llm_mode: Backend mode ('ollama-local', 'ollama-cloud')
         llm_api_key: API key for the LLM service
         temperature: Sampling temperature
-        prompts_file: Custom prompts YAML file for the OpenAI json_schema
-            (defaults to prompts/decision.yaml when None)
+        prompts_file: Unused (retained for call-site compatibility)
 
     Returns:
         Raw JSON string from LLM response
@@ -465,47 +464,23 @@ def _call_llm_decision(
     """
     client = create_client(llm_mode, llm_api_key)
 
-    if is_ollama_client(llm_mode):
-        params = {
-            "model": model,
-            "messages": messages,
-            "format": "json",
-        }
-        if supports_temperature(model):
-            params["options"] = {"temperature": temperature}
+    params = {
+        "model": model,
+        "messages": messages,
+        "format": "json",
+    }
+    if supports_temperature(model):
+        params["options"] = {"temperature": temperature}
 
-        for attempt in range(MAX_RETRIES):
-            response = client.chat(**params)
-            content = extract_content(response, llm_mode)
-            if content and content.strip():
-                break
-            if attempt < MAX_RETRIES - 1:
-                time.sleep(RETRY_DELAY_SECONDS)
-        else:
-            raise ValueError(f"Empty response after {MAX_RETRIES} attempts")
-
+    for attempt in range(MAX_RETRIES):
+        response = client.chat(**params)
+        content = extract_content(response, llm_mode)
+        if content and content.strip():
+            break
+        if attempt < MAX_RETRIES - 1:
+            time.sleep(RETRY_DELAY_SECONDS)
     else:
-        # OpenAI API
-        params = {
-            "model": model,
-            "messages": messages,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": load_decision_prompts(prompts_file)['json_schema']
-            }
-        }
-        if supports_temperature(model):
-            params["temperature"] = temperature
-
-        for attempt in range(MAX_RETRIES):
-            response = client.chat.completions.create(**params)
-            content = extract_content(response, llm_mode)
-            if content and content.strip():
-                break
-            if attempt < MAX_RETRIES - 1:
-                time.sleep(RETRY_DELAY_SECONDS)
-        else:
-            raise ValueError(f"Empty response after {MAX_RETRIES} attempts")
+        raise ValueError(f"Empty response after {MAX_RETRIES} attempts")
 
     # Strip reasoning-model think blocks (e.g. qwen3), then markdown wrapper
     content = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()

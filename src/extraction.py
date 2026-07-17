@@ -55,7 +55,7 @@ __all__ = [
 # CONSTANTS
 # ============================================================================
 
-DEFAULT_MODEL = "qwen3:8b"
+DEFAULT_MODEL = "gpt-oss:20b"
 DEFAULT_TEMPERATURE = 0.1
 MAX_RETRIES = 2
 DEBUG_DIR = Path('./extracted_data/json_debug')
@@ -97,7 +97,7 @@ def extract_document(
     Args:
         file_path: Path to .docx file
         model: LLM model to use
-        llm_mode: LLM mode (openai, ollama-local, ollama-cloud)
+        llm_mode: LLM mode (ollama-local, ollama-cloud)
         api_key: API key
 
     Returns:
@@ -457,7 +457,7 @@ def extract_prior_treatments(
     Args:
         history: Extracted history text from base extraction
         model: LLM model to use
-        llm_mode: LLM mode (openai, ollama-local, ollama-cloud)
+        llm_mode: LLM mode (ollama-local, ollama-cloud)
         api_key: API key
 
     Returns:
@@ -687,16 +687,16 @@ def _call_llm(
     max_retries: int = 5,
 ) -> str:
     """
-    Make LLM call with unified Ollama/OpenAI interface and retry on rate limits.
+    Make LLM call via the Ollama interface and retry on rate limits.
 
     Args:
         messages: List of message dicts (system + user)
         model: Model identifier
-        llm_mode: Backend mode ('openai', 'ollama-local', 'ollama-cloud')
+        llm_mode: Backend mode ('ollama-local', 'ollama-cloud')
         api_key: API key for the LLM service
         temperature: Sampling temperature
         json_response: Request JSON format (for Ollama)
-        json_schema: JSON schema for structured output (for OpenAI)
+        json_schema: Unused (retained for call-site compatibility)
         max_retries: Maximum retry attempts for rate limit errors
 
     Returns:
@@ -708,24 +708,13 @@ def _call_llm(
         client = create_client(llm_mode, api_key)
 
         try:
-            if is_ollama_client(llm_mode):
-                params = {"model": model, "messages": messages}
-                if json_response:
-                    params["format"] = "json"
-                if supports_temperature(model):
-                    params["options"] = {"temperature": temperature}
-
-                response = client.chat(**params)
-                return extract_content(response, llm_mode).strip()
-
-            # OpenAI API
             params = {"model": model, "messages": messages}
-            if json_schema:
-                params["response_format"] = {"type": "json_schema", "json_schema": json_schema}
+            if json_response:
+                params["format"] = "json"
             if supports_temperature(model):
-                params["temperature"] = temperature
+                params["options"] = {"temperature": temperature}
 
-            response = client.chat.completions.create(**params)
+            response = client.chat(**params)
             return extract_content(response, llm_mode).strip()
 
         except Exception as e:

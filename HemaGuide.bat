@@ -63,7 +63,7 @@ if errorlevel 1 (
 echo   Ollama ist bereit.
 
 REM --- Modelle vorhanden? ---
-for %%M in (qwen3:8b embeddinggemma:300m) do (
+for %%M in (gpt-oss:20b embeddinggemma:300m) do (
     ollama list | findstr /C:"%%M" >nul
     if errorlevel 1 (
         echo   [SETUP] Lade Modell: %%M ...

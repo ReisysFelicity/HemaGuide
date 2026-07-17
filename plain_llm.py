@@ -4,8 +4,8 @@ Plain LLM Decision Generation (Baseline)
 Generates decisions without RAG context. Useful as baseline for comparison.
 
 Usage:
-    python plain_llm.py                     # Default: ollama-local
-    python plain_llm.py --llm-mode openai   # OpenAI
+    python plain_llm.py                          # Default: ollama-local
+    python plain_llm.py --llm-mode ollama-cloud  # Ollama Cloud
 """
 
 import logging
@@ -38,13 +38,8 @@ PLAIN_BASELINE_PROMPTS = Path('./prompts/decision_plain_baseline.yaml')
 
 # Mode configurations (keys match process_query_input.py for consistency)
 MODE_CONFIGS = {
-    'openai': {
-        'default_decision_model': 'gpt-5-nano-2025-08-07',
-        'api_key_env': 'OPENAI_API_KEY',
-        'parallel': True,
-    },
     'ollama-local': {
-        'default_decision_model': 'qwen3:8b',
+        'default_decision_model': 'gpt-oss:20b',
         'api_key_env': None,  # Uses 'ollama' literal
         'parallel': False,
     },
@@ -165,18 +160,15 @@ Examples:
     # Process all queries with local Ollama (default, sequential)
     python plain_llm.py
 
-    # Process with OpenAI (parallel)
-    python plain_llm.py --llm-mode openai
-
     # Process with Ollama Cloud (parallel)
     python plain_llm.py --llm-mode ollama-cloud
 
     # Use custom decision model
-    python plain_llm.py --llm-mode openai --decision-model gpt-5-nano-2025-08-07
+    python plain_llm.py --decision-model qwen3:8b
         """
     )
 
-    parser.add_argument('--llm-mode', choices=['openai', 'ollama-local', 'ollama-cloud'],
+    parser.add_argument('--llm-mode', choices=['ollama-local', 'ollama-cloud'],
                        default='ollama-local',
                        help='LLM backend mode (default: ollama-local)')
     parser.add_argument('--decision-model',

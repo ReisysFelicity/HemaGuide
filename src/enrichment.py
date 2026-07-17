@@ -20,7 +20,7 @@ from typing import Dict, List, Optional
 import json
 import time
 
-from .llm import create_client, is_ollama_client, extract_content
+from .llm import create_client, extract_content
 from .utils import load_prompts, supports_temperature, sanitize_model_name
 
 logger = logging.getLogger(__name__)
@@ -49,7 +49,7 @@ def is_enriched(document: Dict) -> bool:
 def enrich_document(
     document: Dict,
     output_subdir: str,
-    model: str = "qwen3:8b",
+    model: str = "gpt-oss:20b",
     llm_mode: str = None,
     api_key: str = None,
 ) -> Dict:
@@ -65,7 +65,7 @@ def enrich_document(
         document: Extracted document dict (from extracted_data/, contains mol_info etc.)
         output_subdir: Subdirectory in enriched_data/ ('query_input' or 'tumorboards')
         model: LLM model for enrichment
-        llm_mode: LLM mode (openai, ollama-local, ollama-cloud)
+        llm_mode: LLM mode (ollama-local, ollama-cloud)
         api_key: API key
 
     Returns:
@@ -158,7 +158,7 @@ def enrich_document(
 
 def enrich_similar_cases(
     similar_cases: List[Dict],
-    model: str = "qwen3:8b",
+    model: str = "gpt-oss:20b",
     llm_mode: str = None,
     api_key: str = None,
 ) -> List[Dict]:
@@ -168,7 +168,7 @@ def enrich_similar_cases(
     Args:
         similar_cases: List from retrieval (basic data)
         model: LLM model
-        llm_mode: LLM mode (openai, ollama-local, ollama-cloud)
+        llm_mode: LLM mode (ollama-local, ollama-cloud)
         api_key: API key
 
     Returns:
@@ -226,23 +226,11 @@ def _call_llm_plaintext(
         try:
             client = create_client(llm_mode, api_key)
 
-            if is_ollama_client(llm_mode):
-                ollama_params = {"model": model, "messages": messages}
-                if supports_temperature(model):
-                    ollama_params["options"] = {"temperature": 0.1}
-                response = client.chat(**ollama_params)
-                return extract_content(response, llm_mode).strip()
-
-            # OpenAI API
-            params = {"model": model, "messages": messages}
+            ollama_params = {"model": model, "messages": messages}
             if supports_temperature(model):
-                params["temperature"] = 0.1
-
-            try:
-                response = client.chat.completions.create(**params)
-                return extract_content(response, llm_mode).strip()
-            finally:
-                client.close()
+                ollama_params["options"] = {"temperature": 0.1}
+            response = client.chat(**ollama_params)
+            return extract_content(response, llm_mode).strip()
 
         except Exception as e:
             last_error = e

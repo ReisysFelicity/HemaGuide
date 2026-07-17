@@ -4,9 +4,9 @@ Build Tumor Board Knowledge Base
 Extracts .docx files from kb_input/tumorboards/ and builds ChromaDB in kb_storage/.
 
 Usage:
-    python build_kb.py                        # Default: ollama-local
-    python build_kb.py --llm-mode openai      # OpenAI
-    python build_kb.py --rebuild              # Force rebuild
+    python build_kb.py                            # Default: ollama-local
+    python build_kb.py --llm-mode ollama-cloud    # Ollama Cloud
+    python build_kb.py --rebuild                  # Force rebuild
 """
 
 import logging
@@ -35,12 +35,8 @@ KB_STORAGE_DIR = Path('./kb_storage')
 
 # Mode configurations
 MODE_CONFIGS = {
-    'openai': {
-        'default_extraction_model': 'gpt-5-nano-2025-08-07',
-        'api_key_env': 'OPENAI_API_KEY',
-    },
     'ollama-local': {
-        'default_extraction_model': 'qwen3:8b',
+        'default_extraction_model': 'gpt-oss:20b',
         'api_key_env': None,  # Uses 'ollama' literal
     },
     'ollama-cloud': {
@@ -53,10 +49,6 @@ EMBEDDING_CONFIGS = {
     'ollama': {
         'default_model': 'embeddinggemma:300m',
         'api_key': 'ollama',
-    },
-    'openai': {
-        'default_model': 'text-embedding-3-large',
-        'api_key': None,
     },
 }
 
@@ -169,24 +161,24 @@ Examples:
     # Build KB with local Ollama (default)
     python build_kb.py
 
-    # Build KB with OpenAI
-    python build_kb.py --llm-mode openai
+    # Build KB with Ollama Cloud
+    python build_kb.py --llm-mode ollama-cloud
 
     # Force rebuild from scratch
     python build_kb.py --rebuild
         """
     )
 
-    parser.add_argument('--llm-mode', choices=['openai', 'ollama-local', 'ollama-cloud'],
+    parser.add_argument('--llm-mode', choices=['ollama-local', 'ollama-cloud'],
                        default='ollama-local',
                        help='LLM backend mode (default: ollama-local)')
     parser.add_argument('--extraction-model',
                        help='LLM model for document extraction (default: mode-specific)')
-    parser.add_argument('--embedding-mode', choices=['ollama', 'openai'],
+    parser.add_argument('--embedding-mode', choices=['ollama'],
                        default='ollama',
-                       help='Embedding backend (default: ollama). OpenAI reads from OPENAI_API_KEY env.')
+                       help='Embedding backend (default: ollama)')
     parser.add_argument('--embedding-model',
-                       help='Override default embedding model for chosen mode (ollama: embeddinggemma:300m, openai: text-embedding-3-large)')
+                       help='Override default embedding model (default: embeddinggemma:300m)')
     parser.add_argument('--rebuild', action='store_true',
                        help='Force rebuild knowledge base (clear existing)')
 

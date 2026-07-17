@@ -9,7 +9,6 @@ lxml>=6.0.1  # XML processing (python-docx dependency); >=6.0.1 for Windows ARM6
 requests>=2.31.0
 
 # AI/LLM integration
-openai==1.107.1  # OpenAI SDK v1.0+ for GPT models
 ollama>=0.4.4  # Ollama SDK for local LLM inference
 
 # Vector database and embeddings

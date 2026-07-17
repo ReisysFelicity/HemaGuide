@@ -2,7 +2,7 @@
 HemaGuide: Precision Hematology Agent
 
 A clinical decision support framework for German-language tumor boards.
-Model-agnostic (OpenAI, Ollama, open-weights). Conditional mode selection
+Model-agnostic (Ollama local/cloud, open-weights). Conditional mode selection
 across 3 decision modes: GUIDELINE (Onkopedia flowchart), ADVANCED
 (case + literature synthesis), MOLECULAR (Horak et al. 2022 SOP).
 """
