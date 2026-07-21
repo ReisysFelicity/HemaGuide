@@ -259,6 +259,16 @@ def setup_logging(level: str = "INFO", color: bool = True) -> logging.Logger:
     Returns:
         Logger instance
     """
+    # Ensure non-ASCII log output (box-drawing separators, German umlauts) is
+    # written as UTF-8. On Windows the default stream encoding is cp1252, which
+    # cannot encode these characters; stderr's backslashreplace error handler
+    # then turns e.g. "═" into the literal escape "═" in the logs.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8')
+        except (AttributeError, ValueError):
+            pass
+
     # Auto-detect TTY (disable colors when piping/redirecting)
     use_color = color and sys.stdout.isatty()
 

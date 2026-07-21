@@ -272,6 +272,11 @@ async def process_documents(job_id: str):
     job = jobs[job_id]
     config = job["config"]
 
+    # Force UTF-8 stdio in the child processes so non-ASCII log output
+    # (box-drawing separators, German umlauts) is not mangled into literal
+    # "\uXXXX" escapes by Windows' default cp1252 stream encoding.
+    child_env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
     try:
         # Step 1: Extraction
         await update_job_status(job_id, "extracting", "Dokumentenextraktion...", 10)
@@ -287,6 +292,7 @@ async def process_documents(job_id: str):
             cwd=PROJECT_ROOT,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=child_env,
         )
 
         await stream_process_output(proc, job_id, "extraction")
@@ -315,6 +321,7 @@ async def process_documents(job_id: str):
             cwd=PROJECT_ROOT,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=child_env,
         )
 
         await update_job_status(job_id, "generating", "Entscheidungen werden generiert...", 50)
