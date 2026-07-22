@@ -21,7 +21,7 @@ import json
 import time
 
 from .llm import create_client, extract_content
-from .utils import load_prompts, supports_temperature, sanitize_model_name
+from .utils import load_prompts, sanitize_model_name
 
 logger = logging.getLogger(__name__)
 
@@ -226,11 +226,10 @@ def _call_llm_plaintext(
         try:
             client = create_client(llm_mode, api_key)
 
-            ollama_params = {"model": model, "messages": messages}
-            if supports_temperature(model):
-                ollama_params["options"] = {"temperature": 0.1}
+            ollama_params = {"model": model, "messages": messages,
+                             "options": {"temperature": 0.1}}
             response = client.chat(**ollama_params)
-            return extract_content(response, llm_mode).strip()
+            return extract_content(response).strip()
 
         except Exception as e:
             last_error = e

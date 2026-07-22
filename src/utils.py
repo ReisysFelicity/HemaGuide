@@ -483,15 +483,6 @@ def get_cache_path(input_path: Path, cache_dir: Path) -> Path:
     return cache_dir / f"{input_path.stem}.json"
 
 
-def supports_temperature(model: str) -> bool:
-    """Whether a custom temperature can be passed for the model.
-
-    All supported Ollama models accept a temperature option, so this always
-    returns True. Kept as a hook in case a future model needs an exception.
-    """
-    return True
-
-
 def validate_query_extractions(
     query_dir: Path,
     cache_dir: Path

@@ -220,7 +220,7 @@ def run_agent(case: Dict, config: Dict) -> Dict:
         logger.warning("No tool selected, attempting to extract reasoning from response")
 
         # Layer 2: Extract text content from response
-        response_content = extract_content(response, config['llm_mode'])
+        response_content = extract_content(response)
 
         # If meaningful text, use it as reasoning
         if response_content.strip() and len(response_content.strip()) > 30:
@@ -242,7 +242,7 @@ def run_agent(case: Dict, config: Dict) -> Dict:
                 tools=TOOLS
             )
             retry_tool_calls = retry_response.get('message', {}).get('tool_calls', [])
-            retry_content = extract_content(retry_response, config['llm_mode'])
+            retry_content = extract_content(retry_response)
 
             if retry_tool_calls:
                 # Retry succeeded - parse tool call
@@ -336,11 +336,16 @@ Examples:
 
     src.setup_logging(level='INFO')
 
-    # Validate queries
+    # Validate queries — process whatever was extracted and skip (with a
+    # warning) any query documents whose extraction is missing, instead of
+    # aborting the whole run. Only abort if nothing was extracted at all.
     cache_dir = EXTRACTED_DATA_DIR / 'query_input'
-    is_valid, _, _, files = src.validate_query_extractions(QUERY_INPUT_DIR, cache_dir)
-    if not is_valid:
-        logger.error("Run 'python process_query_input.py' first")
+    _, missing, _, files = src.validate_query_extractions(QUERY_INPUT_DIR, cache_dir)
+    if missing:
+        logger.warning(f"⚠  {len(missing)} document(s) without extraction will be skipped: "
+                       f"{', '.join(sorted(missing))}")
+    if not files:
+        logger.error("No extracted documents found. Run 'python process_query_input.py' first")
         sys.exit(1)
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -361,59 +366,77 @@ Examples:
     logger.info("═" * 60)
     logger.info("")
 
+    n_ok = 0
+    failures = []
     for i, f in enumerate(files, 1):
         stem = f.stem
-        case = src.load_json(f)
+        try:
+            case = src.load_json(f)
 
-        entity = case.get('sections', {}).get('entity', 'Unknown')
-        logger.info(f"[{i}/{len(files)}] {stem} │ {entity}")
+            entity = case.get('sections', {}).get('entity', 'Unknown')
+            logger.info(f"[{i}/{len(files)}] {stem} │ {entity}")
 
-        # Enrich query case at runtime (saves to enriched_data/query_input/)
-        logger.info(f"  {TREE_BRANCH} Enriching query case...")
-        case = src.enrich_document(case, 'query_input', model=decision_model, llm_mode=args.llm_mode, api_key=api_key)
-        logger.info(f"  {TREE_BRANCH} Enriched → enriched_data/query_input/{stem}.json")
+            # Enrich query case at runtime (saves to enriched_data/query_input/)
+            logger.info(f"  {TREE_BRANCH} Enriching query case...")
+            case = src.enrich_document(case, 'query_input', model=decision_model, llm_mode=args.llm_mode, api_key=api_key)
+            logger.info(f"  {TREE_BRANCH} Enriched → enriched_data/query_input/{stem}.json")
 
-        decision = run_agent(case, config)
+            decision = run_agent(case, config)
 
-        _mode = decision.get('mode', '?')
-        _eff = decision.get('effective_mode', _mode)
-        if _mode == 'ADVANCED':
-            _nc = decision.get('similar_cases_count', 0)
-            _np = decision.get('pubmed_articles_count', 0)
-            _ncr = decision.get('crossref_articles_count', 0)
-            if _eff == 'PLAIN':
-                if _nc == 0 and _np == 0 and _ncr == 0:
-                    _evidence_label = "⚠ ADVANCED→PLAIN [no context]"
-                elif decision.get('context_tailored'):
-                    _evidence_label = f"⚠ ADVANCED→PLAIN [all irrelevant: cases={_nc}, PubMed={_np}, Crossref={_ncr}]"
+            _mode = decision.get('mode', '?')
+            _eff = decision.get('effective_mode', _mode)
+            if _mode == 'ADVANCED':
+                _nc = decision.get('similar_cases_count', 0)
+                _np = decision.get('pubmed_articles_count', 0)
+                _ncr = decision.get('crossref_articles_count', 0)
+                if _eff == 'PLAIN':
+                    if _nc == 0 and _np == 0 and _ncr == 0:
+                        _evidence_label = "⚠ ADVANCED→PLAIN [no context]"
+                    elif decision.get('context_tailored'):
+                        _evidence_label = f"⚠ ADVANCED→PLAIN [all irrelevant: cases={_nc}, PubMed={_np}, Crossref={_ncr}]"
+                    else:
+                        _evidence_label = f"⚠ ADVANCED→PLAIN [synthesis failed: cases={_nc}, PubMed={_np}, Crossref={_ncr}]"
                 else:
-                    _evidence_label = f"⚠ ADVANCED→PLAIN [synthesis failed: cases={_nc}, PubMed={_np}, Crossref={_ncr}]"
+                    _uc = decision.get('tailored_cases_used', 0)
+                    _up = decision.get('tailored_pubmed_used', 0)
+                    _ucr = decision.get('tailored_crossref_used', 0)
+                    _evidence_label = f"ADVANCED [cases={_uc}/{_nc}, PubMed={_up}/{_np}, Crossref={_ucr}/{_ncr}]"
             else:
-                _uc = decision.get('tailored_cases_used', 0)
-                _up = decision.get('tailored_pubmed_used', 0)
-                _ucr = decision.get('tailored_crossref_used', 0)
-                _evidence_label = f"ADVANCED [cases={_uc}/{_nc}, PubMed={_up}/{_np}, Crossref={_ucr}/{_ncr}]"
-        else:
-            _evidence_label = _mode
+                _evidence_label = _mode
 
-        # Save JSON
-        out_json = OUTPUT_DIR / f"{stem}_agent.json"
-        src.save_json(out_json, decision)
+            # Save JSON
+            out_json = OUTPUT_DIR / f"{stem}_agent.json"
+            src.save_json(out_json, decision)
 
-        # Save TXT
-        out_txt = OUTPUT_DIR / f"{stem}_agent.txt"
-        out_txt.write_text(
-            f"MODE: {_evidence_label}\n"
-            f"{'─' * 60}\n\n"
-            f"DECISION:\n{decision.get('konferenzbeschluss', 'N/A')}\n\n"
-            f"REASON:\n{decision.get('begründung', 'N/A')}\n",
-            encoding='utf-8'
-        )
+            # Save TXT
+            out_txt = OUTPUT_DIR / f"{stem}_agent.txt"
+            out_txt.write_text(
+                f"MODE: {_evidence_label}\n"
+                f"{'─' * 60}\n\n"
+                f"DECISION:\n{decision.get('konferenzbeschluss', 'N/A')}\n\n"
+                f"REASON:\n{decision.get('begründung', 'N/A')}\n",
+                encoding='utf-8'
+            )
 
-        logger.info(f"  {TREE_LAST} ✓ Saved: {stem}_agent.json │ {_evidence_label}")
-        logger.info("")
+            logger.info(f"  {TREE_LAST} ✓ Saved: {stem}_agent.json │ {_evidence_label}")
+            logger.info("")
+            n_ok += 1
+        except Exception as e:
+            # One failing case must not abort the remaining cases.
+            failures.append((stem, str(e)))
+            logger.error(f"  {TREE_LAST} ✗ Failed: {stem}: {e}")
+            logger.info("")
 
-    logger.info("Done!")
+    if failures:
+        logger.warning(f"⚠  {len(failures)}/{len(files)} case(s) failed and were skipped:")
+        for stem, err in failures:
+            logger.warning(f"  - {stem}: {err}")
+
+    if n_ok == 0:
+        logger.error("No cases were processed successfully")
+        sys.exit(1)
+
+    logger.info(f"Done! {n_ok}/{len(files)} case(s) processed.")
 
 
 if __name__ == '__main__':

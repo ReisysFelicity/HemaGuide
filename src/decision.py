@@ -20,7 +20,7 @@ from pathlib import Path
 from datetime import datetime
 import yaml
 from .llm import create_client, extract_content
-from .utils import save_prompt, log_result, supports_temperature, format_prior_treatments
+from .utils import save_prompt, log_result, format_prior_treatments
 
 logger = logging.getLogger(__name__)
 
@@ -286,7 +286,6 @@ def generate_decision(
         llm_mode=llm_mode,
         llm_api_key=llm_api_key,
         temperature=temperature,
-        prompts_file=prompts_file,
     )
 
     # Save prompt for debugging
@@ -315,7 +314,7 @@ def generate_decision(
         "similar_cases_used": n_similar,
         "flowchart_used": n_flowchart,
         "metadata": {
-            "temperature": temperature if supports_temperature(decision_model) else None
+            "temperature": temperature
         }
     }
 
@@ -440,7 +439,6 @@ def _call_llm_decision(
     llm_mode: str,
     llm_api_key: str,
     temperature: float,
-    prompts_file: Path = None,
 ) -> str:
     """
     Make LLM call for decision generation with retry logic.
@@ -454,7 +452,6 @@ def _call_llm_decision(
         llm_mode: Backend mode ('ollama-local', 'ollama-cloud')
         llm_api_key: API key for the LLM service
         temperature: Sampling temperature
-        prompts_file: Unused (retained for call-site compatibility)
 
     Returns:
         Raw JSON string from LLM response
@@ -469,12 +466,11 @@ def _call_llm_decision(
         "messages": messages,
         "format": "json",
     }
-    if supports_temperature(model):
-        params["options"] = {"temperature": temperature}
+    params["options"] = {"temperature": temperature}
 
     for attempt in range(MAX_RETRIES):
         response = client.chat(**params)
-        content = extract_content(response, llm_mode)
+        content = extract_content(response)
         if content and content.strip():
             break
         if attempt < MAX_RETRIES - 1:

@@ -30,7 +30,7 @@ from docx.table import Table
 import yaml
 
 from .llm import create_client, is_ollama_client, extract_content
-from .utils import extract_patient_id, log_result, supports_temperature
+from .utils import extract_patient_id, log_result
 from .mol.cytogenetics import classify_fish_risk
 
 logger = logging.getLogger(__name__)
@@ -328,7 +328,6 @@ def extract_sections(
             messages, model, llm_mode, api_key,
             temperature=temperature,
             json_response=is_ollama_client(llm_mode),
-            json_schema=json_schema if not is_ollama_client(llm_mode) else None
         )
 
         try:
@@ -683,7 +682,6 @@ def _call_llm(
     api_key: str | None,
     temperature: float = DEFAULT_TEMPERATURE,
     json_response: bool = False,
-    json_schema: dict | None = None,
     max_retries: int = 5,
 ) -> str:
     """
@@ -696,7 +694,6 @@ def _call_llm(
         api_key: API key for the LLM service
         temperature: Sampling temperature
         json_response: Request JSON format (for Ollama)
-        json_schema: Unused (retained for call-site compatibility)
         max_retries: Maximum retry attempts for rate limit errors
 
     Returns:
@@ -708,25 +705,32 @@ def _call_llm(
         client = create_client(llm_mode, api_key)
 
         try:
-            params = {"model": model, "messages": messages}
+            params = {"model": model, "messages": messages,
+                      "options": {"temperature": temperature}}
             if json_response:
                 params["format"] = "json"
-            if supports_temperature(model):
-                params["options"] = {"temperature": temperature}
 
             response = client.chat(**params)
-            return extract_content(response, llm_mode).strip()
+            return extract_content(response).strip()
 
         except Exception as e:
-            error_str = str(e)
-            # Check for rate limit error (429)
-            if '429' in error_str or 'Too Many Requests' in error_str:
-                last_error = e
-                if attempt < max_retries:
-                    wait_time = 2 ** attempt  # Exponential backoff: 1, 2, 4, 8, 16 seconds
-                    logger.warning(f"Rate limit hit, retrying in {wait_time}s (attempt {attempt + 1}/{max_retries})")
-                    time.sleep(wait_time)
-                    continue
+            last_error = e
+            error_str = str(e).lower()
+            # Retry on rate limits and transient errors (timeouts, dropped
+            # connections, 5xx). These commonly occur when a large local model
+            # is under memory pressure; a single flaky call should not fail the
+            # whole document. Non-transient errors are re-raised immediately.
+            transient = any(marker in error_str for marker in (
+                '429', 'too many requests', 'timeout', 'timed out',
+                'connection', 'reset', 'temporarily unavailable', 'eof occurred',
+                '500', '502', '503', '504',
+            ))
+            if transient and attempt < max_retries:
+                wait_time = min(2 ** attempt, 30)  # backoff: 1,2,4,8,16,30…s
+                logger.warning(f"Transient LLM error, retrying in {wait_time}s "
+                               f"(attempt {attempt + 1}/{max_retries}): {e}")
+                time.sleep(wait_time)
+                continue
             raise
 
         finally:

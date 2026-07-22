@@ -7,11 +7,19 @@ Creates clients for two Ollama backends:
 """
 
 import json
+import os
 
+import httpx
 from ollama import Client
 
 OLLAMA_LOCAL_URL = 'http://localhost:11434'
 OLLAMA_CLOUD_URL = 'https://ollama.com'
+
+# Per-request timeout for Ollama calls. Generous read timeout so slow local
+# CPU inference (large models under memory pressure) is not cut off, but a
+# short connect timeout so a stopped server fails fast instead of hanging
+# forever. Override the read timeout (seconds) via the OLLAMA_TIMEOUT env var.
+_REQUEST_TIMEOUT = httpx.Timeout(float(os.getenv('OLLAMA_TIMEOUT', '900')), connect=10.0)
 
 
 def create_client(llm_mode: str, api_key: str = None):
@@ -32,10 +40,11 @@ def create_client(llm_mode: str, api_key: str = None):
             raise ValueError("API key required for ollama-cloud mode")
         return Client(
             host=OLLAMA_CLOUD_URL,
-            headers={'Authorization': f"Bearer {api_key}"}
+            headers={'Authorization': f"Bearer {api_key}"},
+            timeout=_REQUEST_TIMEOUT,
         )
     elif llm_mode == 'ollama-local':
-        return Client(host=OLLAMA_LOCAL_URL)
+        return Client(host=OLLAMA_LOCAL_URL, timeout=_REQUEST_TIMEOUT)
     else:
         raise ValueError(
             f"Unsupported llm_mode: {llm_mode!r}. Use 'ollama-local' or 'ollama-cloud'."
@@ -106,18 +115,11 @@ def coerce_to_text(content) -> str:
     return str(content)
 
 
-def extract_content(response, llm_mode: str = None) -> str:
+def extract_content(response) -> str:
     """Extract message text from an Ollama chat response as a string.
 
-    Centralizes response unwrapping and guarantees a string return via
-    :func:`coerce_to_text`, so callers can safely ``.strip()`` or
-    ``json.loads()`` the result regardless of which model produced it.
-
-    Args:
-        response: Raw response object from ``client.chat`` (Ollama)
-        llm_mode: Unused; kept for call-site compatibility
-
-    Returns:
-        Message content as a string ('' when absent)
+    Guarantees a string return via :func:`coerce_to_text`, so callers can
+    safely ``.strip()`` or ``json.loads()`` the result regardless of which
+    model produced it.
     """
     return coerce_to_text(response['message']['content'])
