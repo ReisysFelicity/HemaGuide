@@ -8,6 +8,10 @@ lxml>=6.0.1  # XML processing (python-docx dependency); >=6.0.1 for Windows ARM6
 # HTTP client for external APIs (gnomAD, CIViC, OncoKB, UniProt, Crossref)
 requests>=2.31.0
 
+# Trust the OS certificate store (Windows) so HTTPS works behind a corporate
+# TLS-inspecting proxy that injects its own root CA (e.g. clinic networks)
+pip-system-certs>=4.0; platform_system == "Windows"
+
 # AI/LLM integration
 ollama>=0.4.4  # Ollama SDK for local LLM inference
 
