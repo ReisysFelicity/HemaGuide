@@ -277,6 +277,35 @@ export default function App() {
             )}
           </AnimatePresence>
 
+          {/* Abort warning (job failed mid-run) — shown above the logs */}
+          <AnimatePresence>
+            {status === 'error' && !error && (
+              <motion.div
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+              >
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
+                  <div className="flex items-start gap-3">
+                    <svg className="w-5 h-5 text-amber-500 mt-0.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                        d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                    </svg>
+                    <div className="min-w-0">
+                      <p className="font-medium text-amber-800">Analyse abgebrochen</p>
+                      <p className="text-sm text-amber-700 break-words">
+                        {statusMessage || 'Die Verarbeitung wurde vorzeitig beendet.'}
+                      </p>
+                      <p className="text-xs text-amber-600 mt-1">
+                        Details siehe Logs unten. Du kannst die Analyse erneut starten — bereits extrahierte Dateien werden übersprungen.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Log Viewer */}
           <AnimatePresence>
             {logs.length > 0 && (
@@ -285,7 +314,7 @@ export default function App() {
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
               >
-                <LogViewer logs={logs} isExpanded={isProcessing} />
+                <LogViewer logs={logs} isExpanded={isProcessing || status === 'error'} />
               </motion.section>
             )}
           </AnimatePresence>
