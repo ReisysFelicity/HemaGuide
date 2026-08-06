@@ -42,11 +42,24 @@ New script `bench_spark.py` at repo root (separate from the existing, smaller-sc
 filled in / adjusted by the user:
 
 ```python
-HEIDELBERG_TEST_DIR = Path('query_input/heidelberg_test')
-HEIDELBERG_GT_DIR   = Path('query_input/heidelberg_test_ground_truth')
-LYM_LEU_REAL_DIR     = Path('query_input/lym_leu_real')
-LYM_LEU_GT_DIR        = Path('query_input/lym_leu_real_ground_truth')
-OUTPUT_DIR           = Path('results/bench_spark')
+CASE_GROUPS = {
+    "heidelberg_test": {
+        "input": Path('query_input/heidelberg_test'),
+        "ground_truth": Path('query_input/heidelberg_test_ground_truth'),
+        "run_ablation": True,   # also run plain_llm.py (no flowchart) for this group
+    },
+    "lym_real": {
+        "input": Path('query_input/lym_real'),
+        "ground_truth": Path('query_input/lym_real_ground_truth'),
+        "run_ablation": False,
+    },
+    "leu_real": {
+        "input": Path('query_input/leu_real'),
+        "ground_truth": Path('query_input/leu_real_ground_truth'),
+        "run_ablation": False,
+    },
+}
+OUTPUT_DIR = Path('results/bench_spark')
 ```
 
 ## Input data layout (created by the user on Spark, not part of the repo)
@@ -54,9 +67,15 @@ OUTPUT_DIR           = Path('results/bench_spark')
 ```
 query_input/heidelberg_test/                  10 Heidelberg test-case docx
 query_input/heidelberg_test_ground_truth/     matching docx, same filename, real decision only
-query_input/lym_leu_real/                     anonymized real LYM/LEU cases
-query_input/lym_leu_real_ground_truth/        matching docx, same filename, real decision only
+query_input/lym_real/                         anonymized real LYM (Lymphom) board cases
+query_input/lym_real_ground_truth/            matching docx, same filename, real decision only
+query_input/leu_real/                         anonymized real LEU (Leukämie) board cases
+query_input/leu_real_ground_truth/            matching docx, same filename, real decision only
 ```
+
+LYM and LEU are kept as separate groups (separate input dir, separate ground-truth dir, separate
+output) rather than one combined "real cases" bucket, since they're different disease entities
+with different flowcharts.
 
 Ground truth is per-case optional. A case without a matching ground-truth file gets
 `korrektheit = "kein_judge_urteil_moeglich"` and the review sheet shows the literal string
@@ -64,18 +83,23 @@ Ground truth is per-case optional. A case without a matching ground-truth file g
 
 ## Pipeline flow
 
-1. **Load cases.** Heidelberg cases first, then real cases — parsed via the existing
-   `src.extraction` docx reader, so cases are structured identically to production.
-2. **Main run.** For each model in `DECISION_MODELS`, for each case (Heidelberg then real): call
+Processing happens per group, in the order `heidelberg_test` → `lym_real` → `leu_real`.
+
+1. **Load cases.** Cases for the current group are parsed via the existing `src.extraction` docx
+   reader, so they're structured identically to production.
+2. **Main run.** For each model in `DECISION_MODELS`, for each case in the group: call
    `agent.py`'s `run_agent()` in-process (full GUIDELINE/ADVANCED/MOLECULAR routing + RAG
    retrieval), producing a decision.
-   - **Resumability:** skip if `results/bench_spark/raw/<model>/<case_id>.json` already exists.
-   - **Error handling:** a failing case is logged and written to
-     `results/bench_spark/raw/<model>/<case_id>_error.json` with the exception; the run continues
-     with the next case rather than aborting.
-3. **Ablation run (Heidelberg only).** Same models, same Heidelberg cases, additionally run
-   through `plain_llm.py`'s no-context decision generation — baseline for the "mit vs. ohne
-   Flowchart" comparison.
+   - **Resumability:** skip if
+     `results/bench_spark/<group>/raw/<model>/<case_id>.json` already exists.
+   - **Error handling:** a failing case (including PubMed/CrossRef/OncoKB network errors from
+     ADVANCED/MOLECULAR routing — see "Internet dependency" below) is logged and written to
+     `results/bench_spark/<group>/raw/<model>/<case_id>_error.json` with the exception; the run
+     continues with the next case rather than aborting. Re-running `bench_spark.py` later picks up
+     only the missing/errored cases.
+3. **Ablation run (`heidelberg_test` only, `run_ablation: True`).** Same models, same Heidelberg
+   cases, additionally run through `plain_llm.py`'s no-context decision generation — baseline for
+   the "mit vs. ohne Flowchart" comparison. Not run for `lym_real`/`leu_real`.
 4. **Instrumentation.** `ollama.Client.chat` is monkeypatched once at script startup (before
    `agent.py`/`plain_llm.py` are invoked) to transparently record model, prompt/eval token
    counts, and call duration for every LLM call, with no behavior change. `GET /api/ps` on the
@@ -93,15 +117,48 @@ Ground truth is per-case optional. A case without a matching ground-truth file g
      "korrektheit_notiz": "..."
    }
    ```
-6. **Aggregate.** Combine all raw per-case JSON into one results table (pandas DataFrame).
-7. **`review.xlsx`.** One row per case × model (× mode, for the Heidelberg plain/guideline
-   pair): case ID, short diagnosis, mode (Guideline/Plain), model, generated decision +
-   reasoning, Maester-Truesight grounding verdict + note, Maester-Truesight correctness verdict +
-   note, real tumor board decision (if available), and two empty columns for the human reviewer:
-   "Korrekt? (ja/teilweise/nein)" and "Anmerkung".
-8. **`report.html`.** Self-contained Plotly report (JS embedded inline, works offline on Spark):
-   tokens/sec per model, wall-time distribution per model, memory footprint per model,
+6. **Aggregate per group.** Combine that group's raw per-case JSON into one results table
+   (pandas DataFrame) — LYM, LEU, and the Heidelberg test cases are never mixed into the same
+   table, since they're different disease entities with different flowcharts.
+7. **`review.xlsx` per group.** One row per case × model (× mode, for the Heidelberg
+   plain/guideline pair): case ID, short diagnosis, mode (Guideline/Plain), model, generated
+   decision + reasoning, Maester-Truesight grounding verdict + note, Maester-Truesight
+   correctness verdict + note, real tumor board decision (if available), and two empty columns
+   for the human reviewer: "Korrekt? (ja/teilweise/nein)" and "Anmerkung".
+8. **`report.html` per group.** Self-contained Plotly report (JS embedded inline, works offline
+   on Spark): tokens/sec per model, wall-time distribution per model, memory footprint per model,
    grounding-issue rate per model, case-count summary.
+
+## Output layout
+
+```
+results/bench_spark/heidelberg_test/raw/<model>/<case_id>.json
+results/bench_spark/heidelberg_test/review.xlsx
+results/bench_spark/heidelberg_test/report.html
+results/bench_spark/lym_real/raw/<model>/<case_id>.json
+results/bench_spark/lym_real/review.xlsx
+results/bench_spark/lym_real/report.html
+results/bench_spark/leu_real/raw/<model>/<case_id>.json
+results/bench_spark/leu_real/review.xlsx
+results/bench_spark/leu_real/report.html
+```
+
+## Internet dependency
+
+Model inference itself (routing, decision, judge) runs entirely through the local Ollama server —
+no internet required. However, `agent.py`'s routing can send a case to:
+
+- **ADVANCED mode** — pulls PubMed/CrossRef synthesis, which needs internet.
+- **MOLECULAR mode** — falls back to the cancerhotspots.org API for hotspot classification when
+  no local COSMIC data file is present, which needs internet.
+- **GUIDELINE mode** — matches only against the local flowchart data; fully offline-capable.
+
+Since Spark's internet connection is known to drop intermittently, this matters: a case that hits
+ADVANCED/MOLECULAR routing during a connectivity gap will fail. Per the error handling above, that
+failure is isolated to the one case (logged, run continues) — it does not abort the batch, and a
+later re-run of `bench_spark.py` retries only that case. No special retry logic beyond what
+`agent.py` already has (added in the "Make analysis pipeline resilient" work) is added by the
+benchmark itself.
 
 ## Smoke test mode
 
@@ -109,12 +166,13 @@ Ground truth is per-case optional. A case without a matching ground-truth file g
 python bench_spark.py --smoke-test
 ```
 
-Processes exactly the first case (alphabetically) from `heidelberg_test/` and from
-`lym_leu_real/`, only with `gpt-oss:20b`, through the full pipeline including the judge pass,
-writing to a separate `results/bench_spark_smoketest/` output directory (so it never collides
-with the real run's resumability cache). Prints a clear PASS/FAIL summary per stage (extraction,
-decision, judge, report generation). Meant to be run once by the user on Spark to validate the
-whole wiring before committing to the multi-hour full run.
+Processes exactly the first case (alphabetically) from each of the three groups
+(`heidelberg_test/`, `lym_real/`, `leu_real/`), only with `gpt-oss:20b`, through the full
+pipeline including the judge pass, writing to a separate `results/bench_spark_smoketest/<group>/`
+output directory (so it never collides with the real run's resumability cache). Prints a clear
+PASS/FAIL summary per stage and per group (extraction, decision, judge, report generation). Meant
+to be run once by the user on Spark to validate the whole wiring — including all three group/GT
+folder paths — before committing to the multi-hour full run.
 
 ## Full run
 
