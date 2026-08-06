@@ -39,6 +39,7 @@ extracted_data/
 enriched_data/
 kb_storage/
 results/
+data/flowchart_ulm/
 
 # Local tooling
 .claude/

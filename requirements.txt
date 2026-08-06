@@ -38,3 +38,8 @@ fastapi>=0.115.0  # Web framework for REST API
 uvicorn>=0.32.0  # ASGI server for FastAPI
 python-multipart>=0.0.12  # For file upload handling
 websockets>=12.0  # For WebSocket support in FastAPI backend
+
+# Spark benchmark (bench_spark.py)
+pandas>=2.2.0  # results aggregation, review.xlsx
+openpyxl>=3.1.0  # .xlsx writer engine for pandas
+plotly>=5.24.0  # interactive report.html charts
