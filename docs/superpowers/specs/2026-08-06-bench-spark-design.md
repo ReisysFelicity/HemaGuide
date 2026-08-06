@@ -19,7 +19,8 @@ correctness verdict is a starting point to speed up that review, not a replaceme
 ## Non-goals / constraints
 
 - No changes to production code (`agent.py`, `plain_llm.py`, `src/decision.py`, `src/llm.py`,
-  etc.). The benchmark is fully additive and disposable.
+  `src/tools.py`, etc.). The benchmark is fully additive and disposable — all instrumentation and
+  the Ulm-flowchart swap are done via monkeypatching from `bench_spark.py`.
 - No automated ground truth for correctness — that stays a human judgment call, informed by the
   judge's pre-assessment.
 - Not a CI-style test suite; this is a one-off analysis tool run manually on Spark.
@@ -47,18 +48,22 @@ CASE_GROUPS = {
         "input": Path('query_input/heidelberg_test'),
         "ground_truth": Path('query_input/heidelberg_test_ground_truth'),
         "run_ablation": True,   # also run plain_llm.py (no flowchart) for this group
+        "ulm_case_ids": [],     # this group is never run against the Ulm flowchart
     },
     "lym_real": {
         "input": Path('query_input/lym_real'),
         "ground_truth": Path('query_input/lym_real_ground_truth'),
         "run_ablation": False,
+        "ulm_case_ids": [],     # fill in ~5 case IDs (filename stems) to also run w/ Ulm flowchart
     },
     "leu_real": {
         "input": Path('query_input/leu_real'),
         "ground_truth": Path('query_input/leu_real_ground_truth'),
         "run_ablation": False,
+        "ulm_case_ids": [],     # fill in ~5 case IDs (filename stems) to also run w/ Ulm flowchart
     },
 }
+ULM_FLOWCHART_DIR = Path('data/flowchart_ulm')   # entity_slug.txt, Ulm's own flowchart version
 OUTPUT_DIR = Path('results/bench_spark')
 ```
 
@@ -100,12 +105,21 @@ Processing happens per group, in the order `heidelberg_test` → `lym_real` → 
 3. **Ablation run (`heidelberg_test` only, `run_ablation: True`).** Same models, same Heidelberg
    cases, additionally run through `plain_llm.py`'s no-context decision generation — baseline for
    the "mit vs. ohne Flowchart" comparison. Not run for `lym_real`/`leu_real`.
-4. **Instrumentation.** `ollama.Client.chat` is monkeypatched once at script startup (before
+4. **Flowchart-source ablation (`lym_real`/`leu_real` only, cases listed in `ulm_case_ids`).** For
+   each case ID in that group's `ulm_case_ids`, after the normal (standard-flowchart) run, run it
+   again for every model with `src.tools.load_flowchart` monkeypatched to read from
+   `ULM_FLOWCHART_DIR / f'{entity_slug}.txt'` instead of the default `data/flowchart/` — same
+   monkeypatch-from-outside approach as the Ollama client instrumentation, so `src/tools.py` is
+   never modified. If a listed case's routed entity has no matching file under
+   `ULM_FLOWCHART_DIR`, that case is logged as a warning and skipped for the Ulm run (its standard
+   run still counts normally) — this is the one place a case in `ulm_case_ids` might not actually
+   get compared, since the entity depends on routing, which happens per model.
+5. **Instrumentation.** `ollama.Client.chat` is monkeypatched once at script startup (before
    `agent.py`/`plain_llm.py` are invoked) to transparently record model, prompt/eval token
    counts, and call duration for every LLM call, with no behavior change. `GET /api/ps` on the
    Ollama host is sampled before/after each case for the memory footprint of the currently loaded
    model.
-5. **Judge pass ("Maester Truesight" = `gpt-oss:120b`).** One call per generated decision,
+6. **Judge pass ("Maester Truesight" = `gpt-oss:120b`).** One call per generated decision,
    receiving: the decision text, the context that was actually fed to the decision model
    (flowchart/retrieval chunks, or "none" for plain runs), and the ground-truth decision text if
    available. Structured JSON output:
@@ -117,17 +131,22 @@ Processing happens per group, in the order `heidelberg_test` → `lym_real` → 
      "korrektheit_notiz": "..."
    }
    ```
-6. **Aggregate per group.** Combine that group's raw per-case JSON into one results table
+7. **Aggregate per group.** Combine that group's raw per-case JSON into one results table
    (pandas DataFrame) — LYM, LEU, and the Heidelberg test cases are never mixed into the same
    table, since they're different disease entities with different flowcharts.
-7. **`review.xlsx` per group.** One row per case × model (× mode, for the Heidelberg
-   plain/guideline pair): case ID, short diagnosis, mode (Guideline/Plain), model, generated
-   decision + reasoning, Maester-Truesight grounding verdict + note, Maester-Truesight
+8. **`review.xlsx` per group.** One row per case × model × flowchart-source (standard, plus Ulm
+   for the `ulm_case_ids` cases in `lym_real`/`leu_real`; plus Plain for the Heidelberg ablation):
+   case ID, short diagnosis, mode (Guideline/Plain), flowchart source (Standard/Ulm), model,
+   generated decision + reasoning, Maester-Truesight grounding verdict + note, Maester-Truesight
    correctness verdict + note, real tumor board decision (if available), and two empty columns
-   for the human reviewer: "Korrekt? (ja/teilweise/nein)" and "Anmerkung".
-8. **`report.html` per group.** Self-contained Plotly report (JS embedded inline, works offline
+   for the human reviewer: "Korrekt? (ja/teilweise/nein)" and "Anmerkung". For the `ulm_case_ids`
+   cases, the standard-flowchart and Ulm-flowchart rows sit next to each other so the difference
+   is visible at a glance.
+9. **`report.html` per group.** Self-contained Plotly report (JS embedded inline, works offline
    on Spark): tokens/sec per model, wall-time distribution per model, memory footprint per model,
-   grounding-issue rate per model, case-count summary.
+   grounding-issue rate per model, case-count summary. For `lym_real`/`leu_real`, an additional
+   chart compares Maester-Truesight grounding scores standard-vs-Ulm for the `ulm_case_ids`
+   subset (only rendered if that list is non-empty).
 
 ## Output layout
 
@@ -172,7 +191,9 @@ pipeline including the judge pass, writing to a separate `results/bench_spark_sm
 output directory (so it never collides with the real run's resumability cache). Prints a clear
 PASS/FAIL summary per stage and per group (extraction, decision, judge, report generation). Meant
 to be run once by the user on Spark to validate the whole wiring — including all three group/GT
-folder paths — before committing to the multi-hour full run.
+folder paths — before committing to the multi-hour full run. The Ulm-flowchart ablation is not
+exercised by the smoke test (it only runs for the specific `ulm_case_ids`, which are unlikely to
+include the alphabetically-first case).
 
 ## Full run
 
@@ -192,6 +213,7 @@ validation gate: it must pass end-to-end before the full run is started.
 ## Deliverables
 
 - `bench_spark.py`
-- `BENCH_SPARK_README.md` — step-by-step: create folders, drop in files, run smoke test, run full
+- `BENCH_SPARK_README.md` — step-by-step: create folders, drop in files, set up
+  `data/flowchart_ulm/` and `ulm_case_ids` if doing the Ulm comparison, run smoke test, run full
   benchmark (with the tmux/nohup tip), where outputs land, how to fill in `review.xlsx`, how to
   open `report.html`.
