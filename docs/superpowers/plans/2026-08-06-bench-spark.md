@@ -1157,7 +1157,15 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
     # group — reset to a neutral tag first so those calls aren't attributed to whatever tag was
     # last active (e.g. the previous group's last case, if this isn't the first group).
     instr.set_tag(None)
+    query_files = [f for f in group_cfg["input"].glob("*.docx") if not f.name.startswith("~")]
     cases = extract_group_cases(group_cfg["input"], cfg.LLM_MODE, cfg.LLM_API_KEY)
+    if len(cases) < len(query_files):
+        extracted_stems = {Path(c.get("source_file", "")).stem for c in cases}
+        failed = [f.stem for f in query_files if f.stem not in extracted_stems]
+        logger.warning(
+            f"{len(failed)}/{len(query_files)} Fall/Fälle in {group} konnten nicht extrahiert "
+            f"werden und fehlen in allen Ergebnissen dieser Gruppe: {', '.join(sorted(failed))}"
+        )
     if case_limit:
         cases = cases[:case_limit]
     if not cases:
