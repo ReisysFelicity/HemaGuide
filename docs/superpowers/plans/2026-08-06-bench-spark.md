@@ -57,6 +57,14 @@ committed there).
   always passes `tools=TOOLS` and never `format="json"`. This is how the instrumentation layer
   tells apart a "decision" call (the one whose message content is the grounding context) from a
   "routing" call, without needing any change to `agent.py`/`decision.py`.
+- Every real decision-generating call saves its full prompt via `save_prompt(case_id, prompt_name,
+  ...)` with a `prompt_name` starting with `decision_` (`decision_context`/`decision_plain` from
+  `src/decision.py:292`, `decision_molecular` from `src/tools.py:837`) — no other call in the
+  codebase uses that prefix (routing/tailoring/reranking calls use other names). Combined with the
+  deterministic `{case_id}__{model}__{prompt_name}__run_{run_id}.txt` filename
+  (`src/utils.py:391-414`), this is what Task 6 uses to reliably recover the exact context text
+  fed to the decision model — added after Task 2's code review found that inferring it from
+  Ollama-call ordering was unreliable (see Task 6's header note).
 - `query_input/`, `extracted_data/`, `enriched_data/`, and `results/` are already gitignored
   (`.gitignore`) — none of the new case subfolders or `results/bench_spark/` need extra ignore
   rules. `data/` is **not** gitignored, so `data/flowchart_ulm/` needs an explicit `.gitignore`
@@ -602,8 +610,48 @@ git commit -m "Add Maester Truesight grounding + correctness judge"
 
 **Files:**
 - Create: `bench_spark/pipeline.py`
+- Modify: `bench_spark/instrumentation.py` (add `clear_tag`, see Step 0)
 
-- [ ] **Step 1: Write the module**
+**Important — this task revises Task 2's original design.** Task 2's code review found that
+`instr.last_decision_context(tag)` (picking "the last `format=json`, no-`tools` call for this
+tag") is not reliable: several non-decision calls in `src/tools.py` (`context_tailoring`,
+`treatment_reranking`, `molecular_context_tailoring`) have the exact same kwargs shape, so
+correctness silently depended on call ordering rather than being guaranteed. There is a reliable
+alternative already built into the codebase: every real decision call
+(`src/decision.py:292`'s `save_prompt(case_id, 'decision_context'|'decision_plain', ...)` and
+`src/tools.py:837`'s `save_prompt(case_id, 'decision_molecular', ...)`) writes its full
+system+user prompt to a **deterministically named file**
+(`results/bench_spark/{group}/prompts/{case_id}__{model_safe}__{prompt_name}__run_{run_label}.txt`,
+per `save_prompt`'s documented naming in `src/utils.py:391-414`) — and all three real
+prompt_name values share the `decision_` prefix, while routing/tailoring/reranking calls don't.
+This task reads the context from that file instead of from `instrumentation.py`'s call log,
+which remains the source for token/timing metrics only (that part of Task 2 was fine — summing
+tokens across all of a case's calls, including tailoring/reranking, is the correct total cost).
+
+- [ ] **Step 0: Fix up `bench_spark/instrumentation.py`**
+
+Two changes to the existing file:
+
+1. **Delete the `last_decision_context` function entirely** (the one that infers "the decision
+   call" from call ordering — Task 6 replaces it with the file-based
+   `_decision_context_from_prompt` below). Leaving it in place would be worse than removing it:
+   its docstring claims it reliably returns "the flowchart/RAG context that was actually fed to
+   the decision model", which Task 2's code review found is not guaranteed — keeping a
+   correctly-named, confidently-documented, but unreliable function around is a trap for whoever
+   calls it next.
+
+2. **Append this function** (after `sample_memory`):
+
+```python
+def clear_tag(tag: tuple):
+    """Drop captured calls for this tag. Call after a case's metrics have been read and
+    persisted, so _calls doesn't grow unbounded across a multi-hour, many-case run (each capture
+    includes full message text, e.g. flowchart content, not just token counts)."""
+    global _calls
+    _calls = [c for c in _calls if c.tag != tag]
+```
+
+- [ ] **Step 1: Write `bench_spark/pipeline.py`**
 
 ```python
 """Drives the real HemaGuide pipeline (extraction already done by cases.py, then enrichment +
@@ -645,6 +693,22 @@ def _agent_config(model: str, group: str, run_label: str) -> Dict:
     }
 
 
+def _decision_context_from_prompt(group: str, case_id: str, model: str, run_label: str) -> Optional[str]:
+    """Reads the system-prompt content (the flowchart/RAG context actually given to the decision
+    model) from the saved prompt file, matched by the deterministic `decision_*` prompt_name
+    prefix — see the Task 6 header note for why this replaces call-order inference."""
+    model_safe = model.replace(":", "-")
+    prompt_dir = Path("results") / "bench_spark" / group / "prompts"
+    matches = sorted(prompt_dir.glob(f"{case_id}__{model_safe}__decision_*__run_{run_label}.txt"))
+    if not matches:
+        return None
+    text = matches[-1].read_text(encoding="utf-8")
+    if "=== SYSTEM ===" not in text or "=== USER ===" not in text:
+        return None
+    system_part = text.split("=== SYSTEM ===\n", 1)[1]
+    return system_part.split("\n\n=== USER ===")[0]
+
+
 def run_case(
     case: Dict, model: str, group: str, output_dir: Path, run_label: str = "main",
 ) -> Optional[Dict]:
@@ -668,7 +732,7 @@ def run_case(
         decision = agent.run_agent(enriched, _agent_config(model, group, run_label))
         memory_bytes = instr.sample_memory(model)
         totals = instr.token_totals(tag)
-        context_text = instr.last_decision_context(tag)
+        context_text = _decision_context_from_prompt(group, case_id, model, run_label)
 
         record = {
             "case_id": case_id,
@@ -699,6 +763,7 @@ def run_case(
         }
 
     src.save_json(out_path, record)
+    instr.clear_tag(tag)
     return record
 
 
@@ -723,7 +788,8 @@ def run_plain_case(case: Dict, model: str, group: str, output_dir: Path) -> Opti
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": "plain",
             "mode": "PLAIN", "konferenzbeschluss": decision.get("konferenzbeschluss"),
-            "begruendung": decision.get("begründung"), "context_text": None,
+            "begruendung": decision.get("begründung"),
+            "context_text": _decision_context_from_prompt(group, case_id, model, "plain"),
             "metrics": totals, "memory_bytes": instr.sample_memory(model), "error": None,
         }
     except Exception as e:
@@ -734,6 +800,7 @@ def run_plain_case(case: Dict, model: str, group: str, output_dir: Path) -> Opti
         }
 
     src.save_json(out_path, record)
+    instr.clear_tag(tag)
     return record
 ```
 
@@ -757,12 +824,48 @@ print('OK', p)
 Expected: prints `OK results\_tmp_pipeline_check\raw\qwen3-8b\case1__main.json` — confirms the
 model-name sanitization and skip-if-exists check both work.
 
-- [ ] **Step 3: Clean up and commit**
+- [ ] **Step 3: Verify `_decision_context_from_prompt` and `clear_tag` without calling any LLM**
+
+```bash
+HemaGuide_venv\Scripts\python.exe -c "
+from pathlib import Path
+from bench_spark.pipeline import _decision_context_from_prompt
+from bench_spark import instrumentation as instr
+from bench_spark.instrumentation import CapturedCall
+
+prompt_dir = Path('results/bench_spark/_tmp_check/prompts')
+prompt_dir.mkdir(parents=True, exist_ok=True)
+f = prompt_dir / 'case1__gpt-oss-20b__decision_context__run_main.txt'
+f.write_text(
+    '=== PROMPT ===\n=== SYSTEM ===\nFLOWCHART TEXT HERE\n\n=== USER ===\nFall: ...\n\n'
+    '=== RESPONSE ===\n{\"konferenzbeschluss\": \"X\"}\n',
+    encoding='utf-8',
+)
+ctx = _decision_context_from_prompt('_tmp_check', 'case1', 'gpt-oss:20b', 'main')
+assert ctx == 'FLOWCHART TEXT HERE', repr(ctx)
+assert _decision_context_from_prompt('_tmp_check', 'no_such_case', 'gpt-oss:20b', 'main') is None
+
+tag = ('g', 'c', 'm', 'main')
+instr._calls.append(CapturedCall(tag=tag, kind='decision', model='m', messages=[],
+                                  wall_seconds=1.0, prompt_tokens=1, eval_tokens=1, eval_seconds=1.0))
+assert instr.calls_for_tag(tag)
+instr.clear_tag(tag)
+assert not instr.calls_for_tag(tag)
+print('OK')
+"
+```
+
+Expected: prints `OK` — confirms the file-based context lookup correctly extracts just the
+SYSTEM section (not the whole file), returns `None` when no matching file exists, and `clear_tag`
+actually removes entries for that tag while leaving others untouched.
+
+- [ ] **Step 4: Clean up and commit**
 
 ```bash
 rm -rf "C:\Users\veronika.stiegler\Documents\HemaGuide\results\_tmp_pipeline_check"
-git add bench_spark/pipeline.py
-git commit -m "Add per-case/per-model pipeline runner with resumability and error isolation"
+rm -rf "C:\Users\veronika.stiegler\Documents\HemaGuide\results\bench_spark\_tmp_check"
+git add bench_spark/pipeline.py bench_spark/instrumentation.py
+git commit -m "Add per-case/per-model pipeline runner; read decision context from saved prompt files"
 ```
 
 ---
@@ -1050,6 +1153,10 @@ def _case_id(case: dict) -> str:
 
 def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case_limit: int = None):
     logger.info(f"=== Gruppe: {group} ===")
+    # Extraction runs LLM calls of its own (see cases.py) before any per-case tag is set for this
+    # group — reset to a neutral tag first so those calls aren't attributed to whatever tag was
+    # last active (e.g. the previous group's last case, if this isn't the first group).
+    instr.set_tag(None)
     cases = extract_group_cases(group_cfg["input"], cfg.LLM_MODE, cfg.LLM_API_KEY)
     if case_limit:
         cases = cases[:case_limit]
@@ -1249,6 +1356,15 @@ git commit -m "Add bench_spark usage README"
   `review_sheet.py`), judge grounding+correctness with the literal
   "kein Judge-Urteil möglich" string, smoke test covering all three groups, README with the
   tmux tip for Spark's SSH access.
+- **Post-Task-2-review revision:** the code quality reviewer for Task 2 found that
+  `last_decision_context` (inferring "the decision call" from Ollama-call ordering) was unreliable
+  because other calls share the same kwargs shape. Task 6 was revised to read the context from the
+  saved prompt file instead (deterministic `decision_*` filename prefix, see Task 6's header note
+  and the "Important implementation facts" section) — Task 6 also deletes
+  `instrumentation.py`'s `last_decision_context` (Task 2's original, unreliable approach) rather
+  than leaving it as dead code with a misleading docstring. Task 6 also added `clear_tag` (called
+  after each case) and Task 9 resets the tag before extraction, addressing the reviewer's
+  unbounded-memory-growth finding.
 - No placeholders — every step has real, complete code, not "add error handling here" stubs.
 - Naming consistency checked: `run_case`/`run_plain_case`/`already_done`/`_raw_path` in
   `pipeline.py` match their usage in `bench_spark.py`; `judge_decision(...)` signature matches
