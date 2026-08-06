@@ -63,7 +63,10 @@ CASE_GROUPS = {
         "ulm_case_ids": [],     # fill in ~5 case IDs (filename stems) to also run w/ Ulm flowchart
     },
 }
-ULM_FLOWCHART_DIR = Path('data/flowchart_ulm')   # entity_slug.txt, Ulm's own flowchart version
+# Single combined file covering multiple entities (Ulm's own flowchart document) — the same
+# content is used for every ulm_case_ids case regardless of routed entity, see "Flowchart-source
+# ablation" below.
+ULM_FLOWCHART_FILE = Path('data/flowchart_ulm/flowchart.txt')
 OUTPUT_DIR = Path('results/bench_spark')
 ```
 
@@ -107,13 +110,17 @@ Processing happens per group, in the order `heidelberg_test` → `lym_real` → 
    the "mit vs. ohne Flowchart" comparison. Not run for `lym_real`/`leu_real`.
 4. **Flowchart-source ablation (`lym_real`/`leu_real` only, cases listed in `ulm_case_ids`).** For
    each case ID in that group's `ulm_case_ids`, after the normal (standard-flowchart) run, run it
-   again for every model with `src.tools.load_flowchart` monkeypatched to read from
-   `ULM_FLOWCHART_DIR / f'{entity_slug}.txt'` instead of the default `data/flowchart/` — same
+   again for every model with `src.tools.load_flowchart` monkeypatched to always return the full
+   contents of `ULM_FLOWCHART_FILE`, regardless of the routed entity_slug — same
    monkeypatch-from-outside approach as the Ollama client instrumentation, so `src/tools.py` is
-   never modified. If a listed case's routed entity has no matching file under
-   `ULM_FLOWCHART_DIR`, that case is logged as a warning and skipped for the Ulm run (its standard
-   run still counts normally) — this is the one place a case in `ulm_case_ids` might not actually
-   get compared, since the entity depends on routing, which happens per model.
+   never modified. `ULM_FLOWCHART_FILE` is one combined document covering multiple entities (not
+   split per entity), so this is simpler than the standard lookup: no entity-matching, no skip
+   case. Since the combined file is longer than a single-entity standard flowchart, these runs use
+   noticeably more prompt tokens for the same case — not a like-for-like tokens/speed comparison
+   against the standard run. Every Ulm run's `review.xlsx` row and its `report.html` data point
+   carry an explicit annotation ("Ulm: kombiniertes Mehr-Entitäten-Dokument, höherer
+   Prompt-Tokenverbrauch als Standard-Lauf") so the higher token count doesn't get misread as the
+   model being less efficient.
 5. **Instrumentation.** `ollama.Client.chat` is monkeypatched once at script startup (before
    `agent.py`/`plain_llm.py` are invoked) to transparently record model, prompt/eval token
    counts, and call duration for every LLM call, with no behavior change. `GET /api/ps` on the
@@ -138,10 +145,11 @@ Processing happens per group, in the order `heidelberg_test` → `lym_real` → 
    for the `ulm_case_ids` cases in `lym_real`/`leu_real`; plus Plain for the Heidelberg ablation):
    case ID, short diagnosis, mode (Guideline/Plain), flowchart source (Standard/Ulm), model,
    generated decision + reasoning, Maester-Truesight grounding verdict + note, Maester-Truesight
-   correctness verdict + note, real tumor board decision (if available), and two empty columns
-   for the human reviewer: "Korrekt? (ja/teilweise/nein)" and "Anmerkung". For the `ulm_case_ids`
-   cases, the standard-flowchart and Ulm-flowchart rows sit next to each other so the difference
-   is visible at a glance.
+   correctness verdict + note, real tumor board decision (if available), a
+   "Kontext-Anmerkung" column (holds the Ulm token-count caveat from step 4 on Ulm rows, empty
+   otherwise), and two empty columns for the human reviewer: "Korrekt? (ja/teilweise/nein)" and
+   "Anmerkung". For the `ulm_case_ids` cases, the standard-flowchart and Ulm-flowchart rows sit
+   next to each other so the difference is visible at a glance.
 9. **`report.html` per group.** Self-contained Plotly report (JS embedded inline, works offline
    on Spark): tokens/sec per model, wall-time distribution per model, memory footprint per model,
    grounding-issue rate per model, case-count summary. For `lym_real`/`leu_real`, an additional
@@ -214,6 +222,6 @@ validation gate: it must pass end-to-end before the full run is started.
 
 - `bench_spark.py`
 - `BENCH_SPARK_README.md` — step-by-step: create folders, drop in files, set up
-  `data/flowchart_ulm/` and `ulm_case_ids` if doing the Ulm comparison, run smoke test, run full
-  benchmark (with the tmux/nohup tip), where outputs land, how to fill in `review.xlsx`, how to
-  open `report.html`.
+  `data/flowchart_ulm/flowchart.txt` and `ulm_case_ids` if doing the Ulm comparison, run smoke
+  test, run full benchmark (with the tmux/nohup tip), where outputs land, how to fill in
+  `review.xlsx`, how to open `report.html`.
