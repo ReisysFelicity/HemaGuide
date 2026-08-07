@@ -68,17 +68,6 @@ def calls_for_tag(tag: tuple) -> list:
     return [c for c in _calls if c.tag == tag]
 
 
-def last_decision_context(tag: tuple) -> Optional[str]:
-    """System-message content of the last 'decision'-kind call for this tag — this is the
-    flowchart/RAG context that was actually fed to the decision model, used by the judge."""
-    decision_calls = [c for c in calls_for_tag(tag) if c.kind == "decision"]
-    if not decision_calls:
-        return None
-    messages = decision_calls[-1].messages
-    system_messages = [m["content"] for m in messages if m.get("role") == "system"]
-    return system_messages[0] if system_messages else None
-
-
 def token_totals(tag: tuple) -> dict:
     calls = calls_for_tag(tag)
     return {
@@ -104,3 +93,11 @@ def sample_memory(model: str, host: str = "http://localhost:11434") -> Optional[
         if entry.get("model") == model:
             return entry.get("size_vram") or entry.get("size")
     return None
+
+
+def clear_tag(tag: tuple):
+    """Drop captured calls for this tag. Call after a case's metrics have been read and
+    persisted, so _calls doesn't grow unbounded across a multi-hour, many-case run (each capture
+    includes full message text, e.g. flowchart content, not just token counts)."""
+    global _calls
+    _calls = [c for c in _calls if c.tag != tag]
