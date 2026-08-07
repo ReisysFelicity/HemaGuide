@@ -89,9 +89,10 @@ results/bench_spark/leu_real/report.html
 ```
 
 `report.html` einfach im Browser öffnen (funktioniert offline, Plotly ist eingebettet).
-`review.xlsx` hat pro Fall×Modell eine Zeile (bzw. bis zu drei bei Heidelberg-Fällen mit
+`review.xlsx` hat pro Fall×Modell eine Zeile (bzw. bis zu zwei bei Heidelberg-Fällen mit
 Plain-Ablation, oder bei Ulm-Fällen: Standard- und Ulm-Lauf stehen als getrennte Zeilen
-nebeneinander), inkl. Maester Truesights Grounding- und Korrektheits-Voreinschätzung (bei
+nebeneinander — beides gleichzeitig kommt pro Gruppe nicht vor), inkl. Kurzdiagnose (Spalte
+"diagnose") zur Orientierung und Maester Truesights Grounding- und Korrektheits-Voreinschätzung (bei
 fehlender Ground Truth: "kein Judge-Urteil möglich") — die beiden letzten Spalten
 ("korrekt_manuell", "anmerkung_manuell") sind für euren manuellen Check. Ungültige
 Steuerzeichen in Modell-Ausgaben werden dabei automatisch entfernt, und eine einzelne

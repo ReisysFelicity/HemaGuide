@@ -1,6 +1,7 @@
 """Drives the real HemaGuide pipeline (extraction already done by cases.py, then enrichment +
 run_agent, or the plain-baseline path) for one (case, model) pair, with resumability and
 per-case error isolation. Writes one raw JSON file per case per model per run_label."""
+import json
 import traceback
 from pathlib import Path
 from typing import Dict, Optional
@@ -8,12 +9,25 @@ from typing import Dict, Optional
 import src
 import agent
 from bench_spark import instrumentation as instr
+from bench_spark.atomic import atomic_write
 from bench_spark.config import (
     LLM_MODE, LLM_API_KEY, EMBEDDING_MODEL, EMBEDDING_API_KEY, N_SIMILAR_CASES,
     DECISION_TEMPERATURE,
 )
 from plain_llm import PLAIN_BASELINE_PROMPTS
 from src.utils import sanitize_model_name
+
+
+def _atomic_save_json(path: Path, data):
+    """Same content/formatting as src.save_json, but crash-safe (temp file + os.replace) — a
+    process kill mid-write can never leave a truncated file at `path`, which already_done() and
+    every downstream reader treat as either fully absent or fully valid."""
+    atomic_write(path, lambda tmp: tmp.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"))
+
+
+def _diagnose(case: Dict) -> Optional[str]:
+    return case.get("sections", {}).get("main_diagnosis")
 
 
 def _raw_path(output_dir: Path, model: str, case_id: str, run_label: str) -> Path:
@@ -112,6 +126,7 @@ def run_case(
 
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": run_label,
+            "diagnose": _diagnose(case),
             "mode": decision.get("mode", decision.get("effective_mode", "?")),
             "konferenzbeschluss": decision.get("konferenzbeschluss"),
             "begruendung": decision.get("begründung"), "context_text": context_text,
@@ -122,14 +137,15 @@ def run_case(
         # triggers a retry on the next run — rather than success-record-plus-stale-error-record,
         # which would incorrectly look done while also showing a misleading failure.
         _error_path(output_dir, model, case_id, run_label).unlink(missing_ok=True)
-        src.save_json(_raw_path(output_dir, model, case_id, run_label), record)
+        _atomic_save_json(_raw_path(output_dir, model, case_id, run_label), record)
     except Exception:
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": run_label,
+            "diagnose": _diagnose(case),
             "mode": None, "konferenzbeschluss": None, "begruendung": None, "context_text": None,
             "metrics": None, "memory_bytes": None, "error": traceback.format_exc(),
         }
-        src.save_json(_error_path(output_dir, model, case_id, run_label), record)
+        _atomic_save_json(_error_path(output_dir, model, case_id, run_label), record)
 
     instr.clear_tag(tag)
     return record
@@ -158,6 +174,7 @@ def run_plain_case(case: Dict, model: str, group: str, output_dir: Path) -> Opti
         totals = instr.token_totals(tag)
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": run_label,
+            "diagnose": _diagnose(case),
             "mode": "PLAIN", "konferenzbeschluss": decision.get("konferenzbeschluss"),
             "begruendung": decision.get("begründung"),
             "context_text": _decision_context_from_prompt(output_dir, case_id, model, run_label),
@@ -167,14 +184,15 @@ def run_plain_case(case: Dict, model: str, group: str, output_dir: Path) -> Opti
         # record keeps the crash-in-between case self-healing (retry) rather than leaving a
         # correct success record next to a misleading leftover error record.
         _error_path(output_dir, model, case_id, run_label).unlink(missing_ok=True)
-        src.save_json(_raw_path(output_dir, model, case_id, run_label), record)
+        _atomic_save_json(_raw_path(output_dir, model, case_id, run_label), record)
     except Exception:
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": run_label,
+            "diagnose": _diagnose(case),
             "mode": None, "konferenzbeschluss": None, "begruendung": None, "context_text": None,
             "metrics": None, "memory_bytes": None, "error": traceback.format_exc(),
         }
-        src.save_json(_error_path(output_dir, model, case_id, run_label), record)
+        _atomic_save_json(_error_path(output_dir, model, case_id, run_label), record)
 
     instr.clear_tag(tag)
     return record

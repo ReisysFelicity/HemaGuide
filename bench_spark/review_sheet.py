@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from bench_spark.atomic import atomic_write
 from bench_spark.config import ULM_TOKEN_NOTE
 
 COLUMNS = [
-    "case_id", "modus", "flowchart_quelle", "model", "generierter_beschluss",
+    "case_id", "diagnose", "modus", "flowchart_quelle", "model", "generierter_beschluss",
     "generierte_begruendung", "grounding_urteil", "grounding_notiz", "korrektheit_urteil",
     "korrektheit_notiz", "echter_beschluss", "kontext_anmerkung", "tokens_pro_sekunde",
     "fehler", "korrekt_manuell", "anmerkung_manuell",
@@ -88,6 +89,7 @@ def build_review_rows(raw_records: list, judge_verdicts: dict, ground_truths: di
         metrics = rec.get("metrics") or {}
         rows.append({
             "case_id": rec["case_id"],
+            "diagnose": _xlsx_safe(rec.get("diagnose")),
             "modus": modus,
             "flowchart_quelle": source,
             "model": rec["model"],
@@ -125,5 +127,7 @@ def write_review_sheet(raw_dir: Path, judge_verdicts: dict, ground_truths: dict,
 
     rows = build_review_rows(raw_records, judge_verdicts, ground_truths, manual_notes)
     df = pd.DataFrame(rows, columns=COLUMNS)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_excel(output_path, index=False, engine="openpyxl")
+    # Atomic write: a crash mid-write must never leave a corrupted review.xlsx at output_path,
+    # since load_manual_notes() (called on the *next* run) would then be unable to recover the
+    # human reviewer's korrekt_manuell/anmerkung_manuell notes that were in the previous version.
+    atomic_write(output_path, lambda tmp: df.to_excel(tmp, index=False, engine="openpyxl"))

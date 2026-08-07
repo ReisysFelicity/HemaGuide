@@ -17,6 +17,7 @@ from pathlib import Path
 import src
 from bench_spark import config as cfg
 from bench_spark import instrumentation as instr
+from bench_spark.atomic import atomic_write
 from bench_spark.cases import extract_group_cases, load_ground_truth
 from bench_spark.pipeline import run_case, run_plain_case
 from bench_spark.ulm_flowchart import use_ulm_flowchart
@@ -95,6 +96,12 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
                 judge_verdicts[key] = rec["judge_verdict"]
                 continue
             gt = ground_truths.get(rec["case_id"])
+            # Judge calls go through the same monkeypatched ollama.Client.chat as everything
+            # else, so they'd otherwise accumulate in instrumentation._calls under whatever tag
+            # was last active (never cleared) — tag and clear explicitly to bound memory growth
+            # across a run that judges every case in every group.
+            judge_tag = (group, rec["case_id"], rec["model"], f"judge_{rec['run_label']}")
+            instr.set_tag(judge_tag)
             try:
                 verdict = judge_decision(rec["konferenzbeschluss"], rec.get("context_text"), gt)
             except Exception as e:
@@ -106,9 +113,14 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
                     "grounding": "judge_fehler", "grounding_notiz": str(e),
                     "korrektheit": "judge_fehler", "korrektheit_notiz": str(e),
                 }
+            instr.clear_tag(judge_tag)
             judge_verdicts[key] = verdict
             rec["judge_verdict"] = verdict
-            src.save_json(f, rec)
+            # Atomic rewrite: this mutates an already-successfully-written raw file just to add
+            # the judge verdict — a crash mid-write here must not corrupt data that may represent
+            # many minutes of real GPU inference.
+            atomic_write(f, lambda tmp, rec=rec: tmp.write_text(
+                json.dumps(rec, indent=2, ensure_ascii=False), encoding="utf-8"))
 
     write_review_sheet(raw_dir, judge_verdicts, ground_truths, output_dir / "review.xlsx")
     build_report_html(raw_dir, group, output_dir / "report.html")
