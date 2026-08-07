@@ -20,7 +20,9 @@ Ground Truth ist pro Fall optional — fehlt sie, zeigt `review.xlsx` explizit
 "kein Judge-Urteil möglich" statt einer leeren Zelle.
 
 Alle diese Ordner sind bereits über `.gitignore` (`query_input/`) ausgeschlossen — die
-Patientendaten landen nie im Git-Repo.
+Patientendaten landen nie im Git-Repo. Das gilt auch für `results/`, wo die generierten
+Beschlüsse (abgeleitet aus den echten Fällen) landen — auch dieser Ordner ist per `.gitignore`
+ausgeschlossen.
 
 ## 2. (Optional) Ulm-Flowchart-Vergleich
 
@@ -38,8 +40,11 @@ betroffene Gruppe wird komplett übersprungen — die normalen Läufe dieser Gru
 durch.
 
 Diese Läufe verwenden deutlich mehr Prompt-Tokens (ein kombiniertes Mehr-Entitäten-Dokument statt
-eines Einzel-Entity-Flowcharts) — `review.xlsx` und `report.html` weisen das explizit aus, damit
-es nicht als "Modell ist langsamer" missverstanden wird.
+eines Einzel-Entity-Flowcharts) — `review.xlsx` weist das explizit in der Spalte
+"kontext_anmerkung" aus, damit es beim Lesen nicht als "Modell ist langsamer" missverstanden
+wird. (`report.html`s Ulm-Vergleichschart zeigt nur Tokens/Sekunde, also die reine
+Generierungsgeschwindigkeit — nicht die Prompt-Größe; die Token-Anmerkung steht nur in
+`review.xlsx`.)
 
 ## 3. Smoke-Test (immer zuerst!)
 
@@ -84,8 +89,17 @@ results/bench_spark/leu_real/report.html
 ```
 
 `report.html` einfach im Browser öffnen (funktioniert offline, Plotly ist eingebettet).
-`review.xlsx` hat pro Fall×Modell eine Zeile, inkl. Maester Truesights Grounding- und
-Korrektheits-Voreinschätzung (bei fehlender Ground Truth: "kein Judge-Urteil möglich") — die
-beiden letzten Spalten sind für euren manuellen Check. Ungültige Steuerzeichen in
-Modell-Ausgaben werden dabei automatisch entfernt, und eine einzelne beschädigte Ergebnisdatei
-lässt `review.xlsx` nicht komplett scheitern (wird übersprungen, mit Warnung im Log).
+`review.xlsx` hat pro Fall×Modell eine Zeile (bzw. bis zu drei bei Heidelberg-Fällen mit
+Plain-Ablation, oder bei Ulm-Fällen: Standard- und Ulm-Lauf stehen als getrennte Zeilen
+nebeneinander), inkl. Maester Truesights Grounding- und Korrektheits-Voreinschätzung (bei
+fehlender Ground Truth: "kein Judge-Urteil möglich") — die beiden letzten Spalten
+("korrekt_manuell", "anmerkung_manuell") sind für euren manuellen Check. Ungültige
+Steuerzeichen in Modell-Ausgaben werden dabei automatisch entfernt, und eine einzelne
+beschädigte Ergebnisdatei lässt `review.xlsx` nicht komplett scheitern (wird übersprungen, mit
+Warnung im Log).
+
+**Wichtig:** `review.xlsx` wird bei jedem Lauf aus den Rohdaten neu aufgebaut — eure Einträge in
+"korrekt_manuell"/"anmerkung_manuell" gehen dabei aber **nicht** verloren, auch wenn ihr das
+Skript erneut laufen lasst (z. B. um eine unterbrochene Gruppe fertigzustellen): das Skript liest
+vor dem Neuschreiben die vorhandene Datei ein und übernimmt eure Notizen anhand von
+Fall-ID/Modell/Modus wieder in die neue Version.
