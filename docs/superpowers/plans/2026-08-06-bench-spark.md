@@ -663,6 +663,34 @@ def clear_tag(tag: tuple):
     _calls = [c for c in _calls if c.tag != tag]
 ```
 
+**Note (post-review revision — this is now the second revision of Task 6):** the code quality
+review of the first `pipeline.py` commit (`5774d0b`) found four real issues, fixed in the version
+below:
+
+1. `run_case`'s docstring promised a distinct `..._error.json` marker file, but the code wrote
+   success and failure to the *same* filename — meaning `already_done` (which only checks file
+   existence) treated a transient failure as permanently done, and it would never be retried on a
+   resumed run. Fixed with a separate `_error_path`; `already_done` only checks the success path,
+   so a failed case is automatically retried on the next invocation, matching the whole point of
+   building resumability into a multi-hour unattended run.
+2. `_decision_context_from_prompt` could pick up a stale prompt file left over from an earlier,
+   interrupted attempt at the same case/model/run_label (e.g. process killed after
+   `agent.run_agent` wrote a decision prompt but before the record was persisted), silently
+   pairing the wrong context with this run's decision. Fixed by deleting any pre-existing
+   `decision_*` files for this exact (case_id, model, run_label) before each attempt.
+3. `run_plain_case` called `src.enrich_document` and used the default prompts file — but
+   `plain_llm.py`'s real baseline (what the design doc says this ablation should reproduce) skips
+   enrichment entirely and uses a dedicated `PLAIN_BASELINE_PROMPTS` file
+   (`prompts/decision_plain_baseline.yaml`). Without this fix, the "Plain" arm of the "mit vs.
+   ohne Flowchart" comparison wasn't actually comparable to production's real plain baseline.
+   Fixed by calling `src.generate_plain_decision` the same way `plain_llm.py` itself does: no
+   enrichment, `prompts_file=PLAIN_BASELINE_PROMPTS`.
+4. `prompt_output_dir` was hardcoded to the production path (`bench_spark/{group}/prompts`)
+   regardless of whether a `--smoke-test` run was in progress, so a smoke test could write into
+   (and pollute) the production run's saved-prompt archive. Fixed by deriving the prompt
+   directory from the `output_dir` parameter already passed in (which differs between production
+   and `--smoke-test` runs), instead of hardcoding it.
+
 - [ ] **Step 1: Write `bench_spark/pipeline.py`**
 
 ```python
@@ -680,18 +708,48 @@ from bench_spark.config import (
     LLM_MODE, LLM_API_KEY, EMBEDDING_MODEL, EMBEDDING_API_KEY, N_SIMILAR_CASES,
     DECISION_TEMPERATURE,
 )
+from plain_llm import PLAIN_BASELINE_PROMPTS
+from src.utils import sanitize_model_name
 
 
 def _raw_path(output_dir: Path, model: str, case_id: str, run_label: str) -> Path:
-    model_safe = model.replace(":", "-")
+    model_safe = sanitize_model_name(model)
     return output_dir / "raw" / model_safe / f"{case_id}__{run_label}.json"
 
 
+def _error_path(output_dir: Path, model: str, case_id: str, run_label: str) -> Path:
+    model_safe = sanitize_model_name(model)
+    return output_dir / "raw" / model_safe / f"{case_id}__{run_label}_error.json"
+
+
 def already_done(output_dir: Path, model: str, case_id: str, run_label: str) -> bool:
+    """True only for a *successful* prior run — a failed attempt (see _error_path) is always
+    retried on the next invocation rather than being permanently skipped."""
     return _raw_path(output_dir, model, case_id, run_label).exists()
 
 
-def _agent_config(model: str, group: str, run_label: str) -> Dict:
+def _prompt_output_dir(output_dir: Path) -> str:
+    """Subpath under results/ that save_prompt writes to, derived from output_dir so a
+    --smoke-test run (results/bench_spark_smoketest/...) never writes into the production run's
+    prompt archive (results/bench_spark/...)."""
+    return str((output_dir / "prompts").relative_to("results"))
+
+
+def _prompt_dir(output_dir: Path) -> Path:
+    return output_dir / "prompts"
+
+
+def _clear_stale_decision_prompts(output_dir: Path, model: str, case_id: str, run_label: str):
+    """Removes any decision_* prompt file left over from a previous, interrupted attempt for this
+    exact case/model/run_label, so _decision_context_from_prompt can never pick up a stale file
+    from a run that crashed after generating a decision but before this record was persisted."""
+    model_safe = sanitize_model_name(model)
+    pattern = f"{case_id}__{model_safe}__decision_*__run_{run_label}.txt"
+    for f in _prompt_dir(output_dir).glob(pattern):
+        f.unlink()
+
+
+def _agent_config(model: str, output_dir: Path, run_label: str) -> Dict:
     return {
         "llm_mode": LLM_MODE,
         "llm_api_key": LLM_API_KEY,
@@ -699,23 +757,25 @@ def _agent_config(model: str, group: str, run_label: str) -> Dict:
         "embedding_model": EMBEDDING_MODEL,
         "embedding_api_key": EMBEDDING_API_KEY,
         "n_similar_cases": N_SIMILAR_CASES,
-        "prompt_output_dir": f"bench_spark/{group}/prompts",
+        "prompt_output_dir": _prompt_output_dir(output_dir),
         "prompt_model": model,
         "prompt_run_id": run_label,
     }
 
 
-def _decision_context_from_prompt(group: str, case_id: str, model: str, run_label: str) -> Optional[str]:
+def _decision_context_from_prompt(output_dir: Path, case_id: str, model: str, run_label: str) -> Optional[str]:
     """Reads the system-prompt content (the flowchart/RAG context actually given to the decision
     model) from the saved prompt file, matched by the deterministic `decision_*` prompt_name
-    prefix — see the Task 6 header note for why this replaces call-order inference."""
-    model_safe = model.replace(":", "-")
-    prompt_dir = Path("results") / "bench_spark" / group / "prompts"
-    matches = sorted(prompt_dir.glob(f"{case_id}__{model_safe}__decision_*__run_{run_label}.txt"))
+    prefix — see the Task 6 header note for why this replaces call-order inference.
+    _clear_stale_decision_prompts already removed any leftover file before this attempt ran, so
+    at most one match is expected."""
+    model_safe = sanitize_model_name(model)
+    pattern = f"{case_id}__{model_safe}__decision_*__run_{run_label}.txt"
+    matches = sorted(_prompt_dir(output_dir).glob(pattern))
     if not matches:
         return None
     text = matches[-1].read_text(encoding="utf-8")
-    if "=== SYSTEM ===" not in text or "=== USER ===" not in text:
+    if "=== SYSTEM ===\n" not in text or "\n\n=== USER ===" not in text:
         return None
     system_part = text.split("=== SYSTEM ===\n", 1)[1]
     return system_part.split("\n\n=== USER ===")[0]
@@ -726,136 +786,157 @@ def run_case(
 ) -> Optional[Dict]:
     """Runs the full production pipeline (enrich + route + decide) for one case × model.
 
-    Skips (returns None) if already_done(). On failure, writes a `..._error.json` marker instead
-    of raising, so the caller can move on to the next case. run_label distinguishes concurrent
-    "modes" for the same case (e.g. "main" vs "ulm") in the raw-file name.
+    Skips (returns None) if already_done() (a prior *successful* run exists). On failure, writes
+    a `..._error.json` marker so the next invocation of the whole script retries this case
+    (already_done only checks the success path — see its docstring). run_label distinguishes
+    concurrent "modes" for the same case (e.g. "main" vs "ulm") in the raw-file name.
     """
     case_id = Path(case.get("source_file", "unknown")).stem
-    out_path = _raw_path(output_dir, model, case_id, run_label)
-    if out_path.exists():
+    if already_done(output_dir, model, case_id, run_label):
         return None
 
     tag = (group, case_id, model, run_label)
     instr.set_tag(tag)
+    _clear_stale_decision_prompts(output_dir, model, case_id, run_label)
 
     try:
         enriched = src.enrich_document(case, "query_input", model=model, llm_mode=LLM_MODE,
                                         api_key=LLM_API_KEY)
-        decision = agent.run_agent(enriched, _agent_config(model, group, run_label))
+        decision = agent.run_agent(enriched, _agent_config(model, output_dir, run_label))
         memory_bytes = instr.sample_memory(model)
         totals = instr.token_totals(tag)
-        context_text = _decision_context_from_prompt(group, case_id, model, run_label)
+        context_text = _decision_context_from_prompt(output_dir, case_id, model, run_label)
 
         record = {
-            "case_id": case_id,
-            "group": group,
-            "model": model,
-            "run_label": run_label,
+            "case_id": case_id, "group": group, "model": model, "run_label": run_label,
             "mode": decision.get("mode", decision.get("effective_mode", "?")),
             "konferenzbeschluss": decision.get("konferenzbeschluss"),
-            "begruendung": decision.get("begründung"),
-            "context_text": context_text,
-            "metrics": totals,
-            "memory_bytes": memory_bytes,
-            "error": None,
+            "begruendung": decision.get("begründung"), "context_text": context_text,
+            "metrics": totals, "memory_bytes": memory_bytes, "error": None,
         }
-    except Exception as e:
+        src.save_json(_raw_path(output_dir, model, case_id, run_label), record)
+        error_path = _error_path(output_dir, model, case_id, run_label)
+        if error_path.exists():
+            error_path.unlink()
+    except Exception:
         record = {
-            "case_id": case_id,
-            "group": group,
-            "model": model,
-            "run_label": run_label,
-            "mode": None,
-            "konferenzbeschluss": None,
-            "begruendung": None,
-            "context_text": None,
-            "metrics": None,
-            "memory_bytes": None,
-            "error": f"{e}\n{traceback.format_exc()}",
+            "case_id": case_id, "group": group, "model": model, "run_label": run_label,
+            "mode": None, "konferenzbeschluss": None, "begruendung": None, "context_text": None,
+            "metrics": None, "memory_bytes": None, "error": traceback.format_exc(),
         }
+        src.save_json(_error_path(output_dir, model, case_id, run_label), record)
 
-    src.save_json(out_path, record)
     instr.clear_tag(tag)
     return record
 
 
 def run_plain_case(case: Dict, model: str, group: str, output_dir: Path) -> Optional[Dict]:
-    """Ablation baseline: src.generate_plain_decision, no flowchart/RAG context. run_label='plain'."""
+    """Ablation baseline — matches plain_llm.py's real no-context baseline exactly (no
+    enrichment, PLAIN_BASELINE_PROMPTS), not "production pipeline minus flowchart". run_label
+    is always "plain"."""
+    run_label = "plain"
     case_id = Path(case.get("source_file", "unknown")).stem
-    out_path = _raw_path(output_dir, model, case_id, "plain")
-    if out_path.exists():
+    if already_done(output_dir, model, case_id, run_label):
         return None
 
-    tag = (group, case_id, model, "plain")
+    tag = (group, case_id, model, run_label)
     instr.set_tag(tag)
+    _clear_stale_decision_prompts(output_dir, model, case_id, run_label)
 
     try:
-        enriched = src.enrich_document(case, "query_input", model=model, llm_mode=LLM_MODE,
-                                        api_key=LLM_API_KEY)
         decision = src.generate_plain_decision(
-            enriched, llm_mode=LLM_MODE, llm_api_key=LLM_API_KEY, decision_model=model,
-            temperature=DECISION_TEMPERATURE, prompt_output_dir=f"bench_spark/{group}/prompts",
+            case, llm_mode=LLM_MODE, llm_api_key=LLM_API_KEY, decision_model=model,
+            temperature=DECISION_TEMPERATURE, prompts_file=PLAIN_BASELINE_PROMPTS,
+            prompt_output_dir=_prompt_output_dir(output_dir), prompt_model=model,
+            prompt_run_id=run_label,
         )
         totals = instr.token_totals(tag)
         record = {
-            "case_id": case_id, "group": group, "model": model, "run_label": "plain",
+            "case_id": case_id, "group": group, "model": model, "run_label": run_label,
             "mode": "PLAIN", "konferenzbeschluss": decision.get("konferenzbeschluss"),
             "begruendung": decision.get("begründung"),
-            "context_text": _decision_context_from_prompt(group, case_id, model, "plain"),
+            "context_text": _decision_context_from_prompt(output_dir, case_id, model, run_label),
             "metrics": totals, "memory_bytes": instr.sample_memory(model), "error": None,
         }
-    except Exception as e:
+        src.save_json(_raw_path(output_dir, model, case_id, run_label), record)
+        error_path = _error_path(output_dir, model, case_id, run_label)
+        if error_path.exists():
+            error_path.unlink()
+    except Exception:
         record = {
-            "case_id": case_id, "group": group, "model": model, "run_label": "plain",
+            "case_id": case_id, "group": group, "model": model, "run_label": run_label,
             "mode": None, "konferenzbeschluss": None, "begruendung": None, "context_text": None,
-            "metrics": None, "memory_bytes": None, "error": f"{e}\n{traceback.format_exc()}",
+            "metrics": None, "memory_bytes": None, "error": traceback.format_exc(),
         }
+        src.save_json(_error_path(output_dir, model, case_id, run_label), record)
 
-    src.save_json(out_path, record)
     instr.clear_tag(tag)
     return record
 ```
 
-- [ ] **Step 2: Verify resumability logic without calling any LLM**
+**Note for Task 7/8 (review sheet / report):** raw records now live in two shapes per case×model
+— `{case_id}__{run_label}.json` (success) and `{case_id}__{run_label}_error.json` (failure, if
+the most recent attempt failed). Both must be globbed and included so a failed case is visible in
+`review.xlsx`/`report.html` rather than silently missing, per the design's error-handling intent.
+
+- [ ] **Step 2: Verify resumability logic — including retry-on-failure — without calling any LLM**
 
 ```bash
 HemaGuide_venv\Scripts\python.exe -c "
 from pathlib import Path
-from bench_spark.pipeline import already_done, _raw_path
+from bench_spark.pipeline import already_done, _raw_path, _error_path
 import src
 
 out_dir = Path('results/_tmp_pipeline_check')
 p = _raw_path(out_dir, 'qwen3:8b', 'case1', 'main')
+ep = _error_path(out_dir, 'qwen3:8b', 'case1', 'main')
+assert p.name == 'case1__main.json', p
+assert ep.name == 'case1__main_error.json', ep
+
 assert not already_done(out_dir, 'qwen3:8b', 'case1', 'main')
+src.save_json(ep, {'error': 'boom'})
+assert not already_done(out_dir, 'qwen3:8b', 'case1', 'main'), 'an error record must NOT count as done'
 src.save_json(p, {'dummy': True})
-assert already_done(out_dir, 'qwen3:8b', 'case1', 'main')
-print('OK', p)
+assert already_done(out_dir, 'qwen3:8b', 'case1', 'main'), 'a success record must count as done'
+print('OK', p, ep)
 "
 ```
 
-Expected: prints `OK results\_tmp_pipeline_check\raw\qwen3-8b\case1__main.json` — confirms the
-model-name sanitization and skip-if-exists check both work.
+Expected: prints `OK ...` — confirms the model-name sanitization, the success/error filename
+split, and that only a *successful* record makes `already_done` return True (an error record
+alone must not — this is what makes a transient failure retryable on the next run).
 
-- [ ] **Step 3: Verify `_decision_context_from_prompt` and `clear_tag` without calling any LLM**
+- [ ] **Step 3: Verify `_decision_context_from_prompt`, `_clear_stale_decision_prompts`, and
+  `clear_tag` without calling any LLM**
 
 ```bash
 HemaGuide_venv\Scripts\python.exe -c "
 from pathlib import Path
-from bench_spark.pipeline import _decision_context_from_prompt
+from bench_spark.pipeline import _decision_context_from_prompt, _clear_stale_decision_prompts, _prompt_output_dir
 from bench_spark import instrumentation as instr
 from bench_spark.instrumentation import CapturedCall
 
-prompt_dir = Path('results/bench_spark/_tmp_check/prompts')
+out_dir = Path('results/bench_spark/_tmp_check')
+prompt_dir = out_dir / 'prompts'
 prompt_dir.mkdir(parents=True, exist_ok=True)
+assert _prompt_output_dir(out_dir) == 'bench_spark\\_tmp_check\\prompts' or _prompt_output_dir(out_dir) == 'bench_spark/_tmp_check/prompts'
+
 f = prompt_dir / 'case1__gpt-oss-20b__decision_context__run_main.txt'
 f.write_text(
     '=== PROMPT ===\n=== SYSTEM ===\nFLOWCHART TEXT HERE\n\n=== USER ===\nFall: ...\n\n'
     '=== RESPONSE ===\n{\"konferenzbeschluss\": \"X\"}\n',
     encoding='utf-8',
 )
-ctx = _decision_context_from_prompt('_tmp_check', 'case1', 'gpt-oss:20b', 'main')
+ctx = _decision_context_from_prompt(out_dir, 'case1', 'gpt-oss:20b', 'main')
 assert ctx == 'FLOWCHART TEXT HERE', repr(ctx)
-assert _decision_context_from_prompt('_tmp_check', 'no_such_case', 'gpt-oss:20b', 'main') is None
+assert _decision_context_from_prompt(out_dir, 'no_such_case', 'gpt-oss:20b', 'main') is None
+
+# stale-file cleanup: a leftover file from a different mode (interrupted prior attempt) must be
+# removed before the next attempt, so _decision_context_from_prompt can never pick it up
+stale = prompt_dir / 'case1__gpt-oss-20b__decision_plain__run_main.txt'
+stale.write_text('=== SYSTEM ===\nSTALE\n\n=== USER ===\nx', encoding='utf-8')
+_clear_stale_decision_prompts(out_dir, 'gpt-oss:20b', 'case1', 'main')
+assert not f.exists() and not stale.exists(), 'both decision_* files for this case/model/run should be gone'
 
 tag = ('g', 'c', 'm', 'main')
 instr._calls.append(CapturedCall(tag=tag, kind='decision', model='m', messages=[],
@@ -868,8 +949,9 @@ print('OK')
 ```
 
 Expected: prints `OK` — confirms the file-based context lookup correctly extracts just the
-SYSTEM section (not the whole file), returns `None` when no matching file exists, and `clear_tag`
-actually removes entries for that tag while leaving others untouched.
+SYSTEM section (not the whole file), returns `None` when no matching file exists,
+`_clear_stale_decision_prompts` removes prior-attempt files before a new attempt runs, and
+`clear_tag` actually removes entries for that tag while leaving others untouched.
 
 - [ ] **Step 4: Clean up and commit**
 
@@ -877,7 +959,7 @@ actually removes entries for that tag while leaving others untouched.
 rm -rf "C:\Users\veronika.stiegler\Documents\HemaGuide\results\_tmp_pipeline_check"
 rm -rf "C:\Users\veronika.stiegler\Documents\HemaGuide\results\bench_spark\_tmp_check"
 git add bench_spark/pipeline.py bench_spark/instrumentation.py
-git commit -m "Add per-case/per-model pipeline runner; read decision context from saved prompt files"
+git commit -m "Fix pipeline runner: retryable errors, stale-prompt cleanup, real plain baseline, smoke-test isolation"
 ```
 
 ---
