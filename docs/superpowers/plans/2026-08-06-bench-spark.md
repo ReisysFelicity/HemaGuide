@@ -1121,6 +1121,18 @@ git commit -m "Add review.xlsx builder"
 **Files:**
 - Create: `bench_spark/report.py`
 
+**Note (issues caught during planning, before implementation — same class of bug found in Tasks
+6/7's code review, applied proactively here):**
+- The original draft of this module had no error isolation around per-file `json.load`, the same
+  gap Task 7's review found and fixed — applied here too from the start.
+- The original draft also computed the performance charts (tok/s, latency, memory) from *all*
+  `main`/`plain` records, including failed ones. A failed case has `metrics: None`/
+  `memory_bytes: None`, which `_load_metrics_df` defaults to `0.0`/`0` — averaging those zeros in
+  with `groupby(...).mean()` would silently drag down a model's reported speed/memory numbers for
+  every case it failed on, which is exactly the kind of number this report exists to get right for
+  a hardware-purchase decision. Fixed by excluding error records from the chart data (`n_errors`
+  is still reported separately, so failures stay visible, just not blended into the averages).
+
 - [ ] **Step 1: Write the module**
 
 ```python
@@ -1140,8 +1152,12 @@ def _load_metrics_df(raw_dir: Path) -> pd.DataFrame:
         if not model_dir.is_dir():
             continue
         for f in sorted(model_dir.glob("*.json")):
-            with open(f, "r", encoding="utf-8") as fh:
-                rec = json.load(fh)
+            try:
+                with open(f, "r", encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except (json.JSONDecodeError, OSError) as e:
+                print(f"WARNUNG: konnte {f} nicht lesen, wird übersprungen: {e}")
+                continue
             metrics = rec.get("metrics") or {}
             rows.append({
                 "case_id": rec["case_id"],
@@ -1165,25 +1181,31 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
         )
         return
 
-    main_df = df[df["run_label"].isin(["main", "plain"])]
-    fig_speed = px.bar(
-        main_df.groupby(["model", "run_label"], as_index=False)["tokens_per_second"].mean(),
-        x="model", y="tokens_per_second", color="run_label", barmode="group",
-        title=f"{group}: Tokens/Sekunde pro Modell",
-    )
-    fig_latency = px.box(
-        main_df, x="model", y="wall_seconds", color="run_label",
-        title=f"{group}: Laufzeit pro Fall (Sekunden)",
-    )
-    fig_memory = px.bar(
-        main_df.groupby("model", as_index=False)["memory_gb"].mean(),
-        x="model", y="memory_gb", title=f"{group}: Speicherverbrauch pro Modell (GB)",
-    )
-    figs = [fig_speed, fig_latency, fig_memory]
+    n_errors = df["error"].notna().sum()
+    ok_df = df[df["error"].isna()]  # failed cases are reported separately (n_errors), never
+                                     # blended into the performance averages below
 
-    ulm_df = df[df["run_label"] == "ulm"]
+    main_df = ok_df[ok_df["run_label"].isin(["main", "plain"])]
+    figs = []
+    if not main_df.empty:
+        fig_speed = px.bar(
+            main_df.groupby(["model", "run_label"], as_index=False)["tokens_per_second"].mean(),
+            x="model", y="tokens_per_second", color="run_label", barmode="group",
+            title=f"{group}: Tokens/Sekunde pro Modell",
+        )
+        fig_latency = px.box(
+            main_df, x="model", y="wall_seconds", color="run_label",
+            title=f"{group}: Laufzeit pro Fall (Sekunden)",
+        )
+        fig_memory = px.bar(
+            main_df.groupby("model", as_index=False)["memory_gb"].mean(),
+            x="model", y="memory_gb", title=f"{group}: Speicherverbrauch pro Modell (GB)",
+        )
+        figs = [fig_speed, fig_latency, fig_memory]
+
+    ulm_df = ok_df[ok_df["run_label"] == "ulm"]
     if not ulm_df.empty:
-        standard_subset = df[(df["run_label"] == "main") & (df["case_id"].isin(ulm_df["case_id"]))]
+        standard_subset = ok_df[(ok_df["run_label"] == "main") & (ok_df["case_id"].isin(ulm_df["case_id"]))]
         compare_df = pd.concat([standard_subset, ulm_df])
         fig_ulm = px.bar(
             compare_df.groupby(["model", "run_label"], as_index=False)["tokens_per_second"].mean(),
@@ -1192,9 +1214,10 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
         )
         figs.append(fig_ulm)
 
-    n_errors = df["error"].notna().sum()
     html_parts = [f"<h1>Spark Benchmark — {group}</h1>",
                   f"<p>{len(df)} Läufe, {n_errors} Fehler.</p>"]
+    if not figs:
+        html_parts.append("<p>Keine erfolgreichen Läufe — keine Diagramme verfügbar.</p>")
     for i, fig in enumerate(figs):
         html_parts.append(pio.to_html(fig, full_html=False,
                                        include_plotlyjs=(i == 0)))
@@ -1207,7 +1230,7 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
 HemaGuide_venv\Scripts\python.exe -c "
 from pathlib import Path
 import src
-from bench_spark.report import build_report_html
+from bench_spark.report import build_report_html, _load_metrics_df
 
 raw_dir = Path('results/_tmp_report_check/raw')
 src.save_json(raw_dir / 'gpt-oss-20b' / 'case1__main.json', {
@@ -1215,18 +1238,31 @@ src.save_json(raw_dir / 'gpt-oss-20b' / 'case1__main.json', {
     'metrics': {'tokens_per_second': 15.2, 'wall_seconds': 4.1}, 'memory_bytes': 14_000_000_000,
     'error': None,
 })
+# a failed case must not drag the average down to (15.2 + 0.0) / 2 = 7.6
+src.save_json(raw_dir / 'gpt-oss-20b' / 'case2__main_error.json', {
+    'case_id': 'case2', 'model': 'gpt-oss:20b', 'run_label': 'main',
+    'metrics': None, 'memory_bytes': None, 'error': 'RuntimeError: boom',
+})
+(raw_dir / 'gpt-oss-20b' / 'corrupt.json').write_text('{not valid json', encoding='utf-8')
+
+df = _load_metrics_df(raw_dir)
+assert len(df) == 2, df  # corrupt.json skipped, both real records loaded
+
 out = Path('results/_tmp_report_check/report.html')
 build_report_html(raw_dir, 'smoke', out)
 assert out.exists()
 text = out.read_text(encoding='utf-8')
 assert 'Tokens/Sekunde' in text
 assert 'plotly' in text.lower()
+assert '2 Läufe, 1 Fehler' in text, text  # error count surfaced in the summary line
 print('OK', out.stat().st_size, 'bytes')
 "
 ```
 
 Expected: prints `OK <size> bytes` with a non-trivial size (Plotly JS embedded inline makes this
-several hundred KB — that's expected and correct for offline use on Spark).
+several hundred KB — that's expected and correct for offline use on Spark). Confirms the corrupt
+file is skipped rather than crashing the whole report, and that the error record doesn't get
+averaged into the speed/memory charts.
 
 - [ ] **Step 3: Clean up and commit**
 
