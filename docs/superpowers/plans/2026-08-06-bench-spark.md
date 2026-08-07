@@ -449,7 +449,7 @@ EXTRACTED_CACHE_DIR = Path("extracted_data/query_input")
 def extract_group_cases(input_dir: Path, llm_mode: str, api_key: str) -> List[Dict]:
     """Extract every .docx in input_dir (cached by filename stem, safe to call once per group
     even if stems repeat across groups is avoided by the caller using distinct case IDs)."""
-    query_files = [f for f in input_dir.glob("*.docx") if not f.name.startswith("~")]
+    query_files = sorted(f for f in input_dir.glob("*.docx") if not f.name.startswith("~"))
     if not query_files:
         return []
     process_query_documents(
