@@ -2,9 +2,15 @@
 
 Usage:
     python bench_spark.py               # full run, all groups, all models, resumable
-    python bench_spark.py --smoke-test  # 1 case per group, fastest model only, separate output dir
+    python bench_spark.py --smoke-test  # 1 case per group, fastest decision model only
+
+Note: --smoke-test only limits the DECISION model (SMOKETEST_MODEL). The judge ("Maester
+Truesight") always runs with the real JUDGE_MODEL (gpt-oss:120b) regardless of mode — smoke-test
+is meant to validate the whole pipeline including judging, so a missing/broken judge model should
+surface here rather than only during the real multi-hour run.
 """
 import argparse
+import json
 import logging
 from pathlib import Path
 
@@ -33,6 +39,7 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
     instr.set_tag(None)
     query_files = [f for f in group_cfg["input"].glob("*.docx") if not f.name.startswith("~")]
     cases = extract_group_cases(group_cfg["input"], cfg.LLM_MODE, cfg.LLM_API_KEY)
+    instr.clear_tag(None)  # drop extraction-phase calls now that their metrics are irrelevant
     if len(cases) < len(query_files):
         extracted_stems = {Path(c.get("source_file", "")).stem for c in cases}
         failed = [f.stem for f in query_files if f.stem not in extracted_stems]
@@ -49,12 +56,19 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
     ground_truths = {_case_id(c): load_ground_truth(_case_id(c), group_cfg["ground_truth"])
                       for c in cases}
 
+    ulm_ready = cfg.ULM_FLOWCHART_FILE.exists()
+    if group_cfg["ulm_case_ids"] and not ulm_ready:
+        logger.warning(
+            f"{group}: ulm_case_ids ist gesetzt, aber {cfg.ULM_FLOWCHART_FILE} fehlt — "
+            "der Standard-vs-Ulm-Vergleich für diese Gruppe wird komplett übersprungen."
+        )
+
     for model in models:
         for case in cases:
             run_case(case, model, group, output_dir)
             if group_cfg["run_ablation"]:
                 run_plain_case(case, model, group, output_dir)
-            if _case_id(case) in group_cfg["ulm_case_ids"] and cfg.ULM_FLOWCHART_FILE.exists():
+            if _case_id(case) in group_cfg["ulm_case_ids"] and ulm_ready:
                 with use_ulm_flowchart(cfg.ULM_FLOWCHART_FILE):
                     run_case(case, model, group, output_dir, run_label="ulm")
 
@@ -62,7 +76,15 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
     judge_verdicts = {}
     for model_dir in sorted(raw_dir.glob("*")):
         for f in sorted(model_dir.glob("*.json")):
-            rec = src.load_json(f)
+            # A corrupt/partially-written raw file (non-atomic save_json interrupted mid-write)
+            # must not permanently block every future run — already_done() only checks file
+            # existence, so a file that can never be parsed here would otherwise crash this loop
+            # on every single restart forever. Skip and warn instead.
+            try:
+                rec = src.load_json(f)
+            except (json.JSONDecodeError, OSError) as e:
+                logger.warning(f"Konnte {f} nicht lesen, wird übersprungen: {e}")
+                continue
             if rec.get("error") or not rec.get("konferenzbeschluss"):
                 continue
             key = (rec["case_id"], rec["model"], rec["run_label"])
@@ -96,7 +118,8 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
 def main():
     parser = argparse.ArgumentParser(description="Spark model benchmark")
     parser.add_argument("--smoke-test", action="store_true",
-                         help="1 case per group, gpt-oss:20b only, separate output dir")
+                         help="1 case per group, gpt-oss:20b as decision model (judge still uses "
+                              "the real gpt-oss:120b), separate output dir")
     args = parser.parse_args()
 
     src.setup_logging(level="INFO")
