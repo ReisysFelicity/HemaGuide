@@ -21,13 +21,16 @@ def _load_metrics_df(raw_dir: Path) -> pd.DataFrame:
                 print(f"WARNUNG: konnte {f} nicht lesen, wird übersprungen: {e}")
                 continue
             metrics = rec.get("metrics") or {}
+            memory_bytes = rec.get("memory_bytes")
             rows.append({
                 "case_id": rec["case_id"],
                 "model": rec["model"],
                 "run_label": rec["run_label"],
                 "tokens_per_second": metrics.get("tokens_per_second", 0.0),
                 "wall_seconds": metrics.get("wall_seconds", 0.0),
-                "memory_gb": (rec.get("memory_bytes") or 0) / 1e9,
+                # None (not 0.0) when /api/ps didn't return a memory reading for this case, so it
+                # can be excluded from memory averages instead of silently counting as "0 GB used".
+                "memory_gb": (memory_bytes / 1e9) if memory_bytes is not None else None,
                 "error": rec.get("error"),
             })
     return pd.DataFrame(rows)
@@ -59,11 +62,22 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
             main_df, x="model", y="wall_seconds", color="run_label",
             title=f"{group}: Laufzeit pro Fall (Sekunden)",
         )
-        fig_memory = px.bar(
-            main_df.groupby("model", as_index=False)["memory_gb"].mean(),
-            x="model", y="memory_gb", title=f"{group}: Speicherverbrauch pro Modell (GB)",
-        )
-        figs = [fig_speed, fig_latency, fig_memory]
+        figs = [fig_speed, fig_latency]
+
+        # A missing memory reading (None) is excluded rather than treated as "0 GB used" — a
+        # single failed /api/ps sample must not drag a model's reported footprint down. Both
+        # mean and max are shown: for a hardware-purchase decision, the worst-case (max) context
+        # a model will actually be asked to hold matters at least as much as the typical case.
+        mem_df = main_df.dropna(subset=["memory_gb"])
+        if not mem_df.empty:
+            mem_stats = mem_df.groupby("model")["memory_gb"].agg(mean="mean", max="max").reset_index()
+            mem_stats = mem_stats.melt(id_vars="model", value_vars=["mean", "max"],
+                                        var_name="statistik", value_name="memory_gb")
+            fig_memory = px.bar(
+                mem_stats, x="model", y="memory_gb", color="statistik", barmode="group",
+                title=f"{group}: Speicherverbrauch pro Modell (GB, Mittelwert vs. Maximum)",
+            )
+            figs.append(fig_memory)
 
     ulm_df = ok_df[ok_df["run_label"] == "ulm"]
     if not ulm_df.empty:
@@ -78,6 +92,20 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
 
     html_parts = [f"<h1>Spark Benchmark — {group}</h1>",
                   f"<p>{len(df)} Läufe, {n_errors} Fehler.</p>"]
+
+    # A model that fails every case in a group would otherwise just be silently absent from
+    # every chart above — indistinguishable from "not part of this run" at a glance. Call it out
+    # explicitly so a 100%-failed model can't be mistaken for an untested one.
+    failed_models = []
+    for model_name in sorted(df["model"].unique()):
+        model_df = df[(df["model"] == model_name) & (df["run_label"] == "main")]
+        if not model_df.empty and model_df["error"].notna().all():
+            failed_models.append((model_name, len(model_df)))
+    if failed_models:
+        items = "".join(f"<li>{m}: alle {n} Fälle fehlgeschlagen — keine Diagramm-Daten</li>"
+                         for m, n in failed_models)
+        html_parts.append(f"<p><strong>Achtung:</strong></p><ul>{items}</ul>")
+
     if not figs:
         html_parts.append("<p>Keine erfolgreichen Läufe — keine Diagramme verfügbar.</p>")
     for i, fig in enumerate(figs):
