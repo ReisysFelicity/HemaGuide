@@ -13,8 +13,10 @@ Kontext, der dem entscheidenden Modell zur Verfügung stand, und optional den ec
 Tumorboard-Beschluss. Antworte NUR mit JSON in diesem Schema:
 {"grounding": "grounded|teilweise|nicht_grounded", "grounding_notiz": "1-2 Sätze",
  "korrektheit": "stimmt_ueberein|teilweise|weicht_ab", "korrektheit_notiz": "1-2 Sätze"}
-"grounding" bewertet, ob jede Aussage im Beschluss durch den Kontext gedeckt ist. "korrektheit" \
-vergleicht den Beschluss mit dem echten Tumorboard-Beschluss, falls einer angegeben ist."""
+"grounding" bewertet, ob jede Aussage im Beschluss durch den Kontext belegt ist. "korrektheit" \
+vergleicht den Beschluss mit dem echten Tumorboard-Beschluss, falls einer angegeben ist. \
+Antworte ausschließlich mit einem der exakten Werte oben (z.B. "grounded"), keine Synonyme \
+oder deutschen Umschreibungen als Wert."""
 
 
 def _build_user_prompt(decision_text: str, context_text: str, ground_truth_text: str) -> str:
