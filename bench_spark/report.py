@@ -7,6 +7,9 @@ import pandas as pd
 import plotly.express as px
 import plotly.io as pio
 
+# Custom palette (pink instead of Plotly's default orange as the second series color).
+CHART_COLORS = ["#636EFA", "#FF69B4", "#00CC96", "#AB63FA"]
+
 
 def _load_metrics_df(raw_dir: Path) -> pd.DataFrame:
     rows = []
@@ -56,11 +59,11 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
         fig_speed = px.bar(
             main_df.groupby(["model", "run_label"], as_index=False)["tokens_per_second"].mean(),
             x="model", y="tokens_per_second", color="run_label", barmode="group",
-            title=f"{group}: Tokens/Sekunde pro Modell",
+            title=f"{group}: Tokens/Sekunde pro Modell", color_discrete_sequence=CHART_COLORS,
         )
         fig_latency = px.box(
             main_df, x="model", y="wall_seconds", color="run_label",
-            title=f"{group}: Laufzeit pro Fall (Sekunden)",
+            title=f"{group}: Laufzeit pro Fall (Sekunden)", color_discrete_sequence=CHART_COLORS,
         )
         figs = [fig_speed, fig_latency]
 
@@ -76,6 +79,7 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
             fig_memory = px.bar(
                 mem_stats, x="model", y="memory_gb", color="statistik", barmode="group",
                 title=f"{group}: Speicherverbrauch pro Modell (GB, Mittelwert vs. Maximum)",
+                color_discrete_sequence=CHART_COLORS,
             )
             figs.append(fig_memory)
 
@@ -87,6 +91,7 @@ def build_report_html(raw_dir: Path, group: str, output_path: Path):
             compare_df.groupby(["model", "run_label"], as_index=False)["tokens_per_second"].mean(),
             x="model", y="tokens_per_second", color="run_label", barmode="group",
             title=f"{group}: Standard vs. Ulm-Flowchart (nur ulm_case_ids-Teilmenge)",
+            color_discrete_sequence=CHART_COLORS,
         )
         figs.append(fig_ulm)
 
