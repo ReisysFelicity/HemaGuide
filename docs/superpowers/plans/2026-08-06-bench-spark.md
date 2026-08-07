@@ -515,6 +515,11 @@ git commit -m "Add case extraction and ground-truth loading helpers"
 **Files:**
 - Create: `bench_spark/judge.py`
 
+**Note (post-review fix, already reflected in the code below):** the original prompt wording used
+"gedeckt" to explain the grounding concept one line above the schema's `"grounded"` enum literal —
+a self-inflicted collision a model could plausibly echo instead of the exact token. Reworded to
+"belegt" and added an explicit "exact value, no synonyms" instruction.
+
 - [ ] **Step 1: Write the module**
 
 ```python
@@ -533,8 +538,10 @@ Kontext, der dem entscheidenden Modell zur Verfügung stand, und optional den ec
 Tumorboard-Beschluss. Antworte NUR mit JSON in diesem Schema:
 {"grounding": "grounded|teilweise|nicht_grounded", "grounding_notiz": "1-2 Sätze",
  "korrektheit": "stimmt_ueberein|teilweise|weicht_ab", "korrektheit_notiz": "1-2 Sätze"}
-"grounding" bewertet, ob jede Aussage im Beschluss durch den Kontext gedeckt ist. "korrektheit" \
-vergleicht den Beschluss mit dem echten Tumorboard-Beschluss, falls einer angegeben ist."""
+"grounding" bewertet, ob jede Aussage im Beschluss durch den Kontext belegt ist. "korrektheit" \
+vergleicht den Beschluss mit dem echten Tumorboard-Beschluss, falls einer angegeben ist. \
+Antworte ausschließlich mit einem der exakten Werte oben (z.B. "grounded"), keine Synonyme \
+oder deutschen Umschreibungen als Wert."""
 
 
 def _build_user_prompt(decision_text: str, context_text: str, ground_truth_text: str) -> str:
@@ -573,13 +580,17 @@ def judge_decision(decision_text: str, context_text: str, ground_truth_text: str
 - [ ] **Step 2: Verify against the real local Ollama, with a graceful skip if the judge model isn't pulled here**
 
 `gpt-oss:120b` is a Spark-only model; this machine won't have it. Verify the module's logic with
-the locally-available `qwen3:8b` as a stand-in judge model, by passing it explicitly:
+the locally-available `qwen3:8b` as a stand-in judge model, by passing it explicitly. **Important:**
+`judge.py` does `from bench_spark.config import JUDGE_MODEL` — a direct name import, which creates
+a separate binding in `judge`'s own namespace at import time. Setting
+`bench_spark.config.JUDGE_MODEL` afterward does **not** affect what `judge_decision` actually uses
+(same class of bug as `agent.py`'s direct import of `load_flowchart`, handled in Task 3) — override
+`judge.JUDGE_MODEL` directly instead:
 
 ```bash
 HemaGuide_venv\Scripts\python.exe -c "
 from bench_spark import judge
-import bench_spark.config as cfg
-cfg.JUDGE_MODEL = 'qwen3:8b'  # stand-in for this local check only
+judge.JUDGE_MODEL = 'qwen3:8b'  # override judge's own binding — stand-in for this local check only
 
 result = judge.judge_decision(
     decision_text='Beschluss: R-CHOP, 6 Zyklen.',
@@ -594,8 +605,9 @@ print('OK', result)
 ```
 
 Expected: prints `OK {...}` — confirms the missing-ground-truth path is hardcoded correctly and a
-real judge call round-trips valid JSON. (On Spark, `cfg.JUDGE_MODEL` will already be `gpt-oss:120b`
-via `config.py` — this override is only for local verification.)
+real judge call round-trips valid JSON. (On Spark, `judge.JUDGE_MODEL` will already be
+`gpt-oss:120b` via `config.py` at normal import time — this override is only for local
+verification and must never be committed.)
 
 - [ ] **Step 3: Commit**
 
@@ -1199,7 +1211,17 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
                 judge_verdicts[key] = rec["judge_verdict"]
                 continue
             gt = ground_truths.get(rec["case_id"])
-            verdict = judge_decision(rec["konferenzbeschluss"], rec.get("context_text"), gt)
+            try:
+                verdict = judge_decision(rec["konferenzbeschluss"], rec.get("context_text"), gt)
+            except Exception as e:
+                # A malformed/non-JSON judge response must not abort the whole benchmark run —
+                # same error-isolation principle as run_case/run_plain_case. The placeholder is
+                # visible in review.xlsx rather than silently missing.
+                logger.warning(f"Judge fehlgeschlagen für {key}: {e}")
+                verdict = {
+                    "grounding": "judge_fehler", "grounding_notiz": str(e),
+                    "korrektheit": "judge_fehler", "korrektheit_notiz": str(e),
+                }
             judge_verdicts[key] = verdict
             rec["judge_verdict"] = verdict
             src.save_json(f, rec)
