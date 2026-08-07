@@ -1019,16 +1019,57 @@ def _mode_and_source(run_label: str) -> tuple:
     return "Guideline", "Standard"
 
 
-def build_review_rows(raw_records: list, judge_verdicts: dict, ground_truths: dict) -> list:
+def _run_label_from_mode_and_source(modus, source) -> str:
+    """Inverse of _mode_and_source — used to rebuild the (case_id, model, run_label) identity of
+    a row read back from a previously-written review.xlsx, so manual notes can be matched up."""
+    if modus == "Plain":
+        return "plain"
+    if source == "Ulm":
+        return "ulm"
+    return "main"
+
+
+def load_manual_notes(output_path: Path) -> dict:
+    """Carries forward the human reviewer's korrekt_manuell/anmerkung_manuell columns from a
+    previously-written review.xlsx, keyed by (case_id, model, run_label). Without this, re-running
+    the benchmark (e.g. to finish a group that was interrupted, or to add a model later) would
+    silently wipe manual review work already recorded in the spreadsheet, since write_review_sheet
+    rebuilds the file from the raw JSON records every time — a real gap found in Task 10's review,
+    since the README explicitly encourages re-running to resume."""
+    if not output_path.exists():
+        return {}
+    try:
+        existing = pd.read_excel(output_path)
+    except Exception:
+        return {}
+    notes = {}
+    for _, row in existing.iterrows():
+        run_label = _run_label_from_mode_and_source(row.get("modus"), row.get("flowchart_quelle"))
+        korrekt = row.get("korrekt_manuell")
+        anmerkung = row.get("anmerkung_manuell")
+        korrekt = korrekt if isinstance(korrekt, str) and korrekt else ""
+        anmerkung = anmerkung if isinstance(anmerkung, str) and anmerkung else ""
+        if korrekt or anmerkung:
+            key = (row.get("case_id"), row.get("model"), run_label)
+            notes[key] = {"korrekt_manuell": korrekt, "anmerkung_manuell": anmerkung}
+    return notes
+
+
+def build_review_rows(raw_records: list, judge_verdicts: dict, ground_truths: dict,
+                       manual_notes: dict = None) -> list:
     """raw_records: list of the dicts written by pipeline.run_case/run_plain_case.
     judge_verdicts: {(case_id, model, run_label): judge.judge_decision(...) result}.
     ground_truths: {case_id: real decision text or None}.
+    manual_notes: {(case_id, model, run_label): {"korrekt_manuell", "anmerkung_manuell"}},
+        carried forward from a previous review.xlsx via load_manual_notes — see its docstring.
     """
+    manual_notes = manual_notes or {}
     rows = []
     for rec in raw_records:
         modus, source = _mode_and_source(rec["run_label"])
         key = (rec["case_id"], rec["model"], rec["run_label"])
         verdict = judge_verdicts.get(key, {})
+        notes = manual_notes.get(key, {})
         metrics = rec.get("metrics") or {}
         rows.append({
             "case_id": rec["case_id"],
@@ -1045,13 +1086,14 @@ def build_review_rows(raw_records: list, judge_verdicts: dict, ground_truths: di
             "kontext_anmerkung": ULM_TOKEN_NOTE if rec["run_label"] == "ulm" else "",
             "tokens_pro_sekunde": round(metrics.get("tokens_per_second", 0.0), 1),
             "fehler": _xlsx_safe(rec.get("error")),
-            "korrekt_manuell": "",
-            "anmerkung_manuell": "",
+            "korrekt_manuell": notes.get("korrekt_manuell", ""),
+            "anmerkung_manuell": notes.get("anmerkung_manuell", ""),
         })
     return rows
 
 
 def write_review_sheet(raw_dir: Path, judge_verdicts: dict, ground_truths: dict, output_path: Path):
+    manual_notes = load_manual_notes(output_path)
     raw_records = []
     for model_dir in sorted(raw_dir.glob("*")):
         if not model_dir.is_dir():
@@ -1066,7 +1108,7 @@ def write_review_sheet(raw_dir: Path, judge_verdicts: dict, ground_truths: dict,
             except (json.JSONDecodeError, OSError) as e:
                 print(f"WARNUNG: konnte {f} nicht lesen, wird übersprungen: {e}")
 
-    rows = build_review_rows(raw_records, judge_verdicts, ground_truths)
+    rows = build_review_rows(raw_records, judge_verdicts, ground_truths, manual_notes)
     df = pd.DataFrame(rows, columns=COLUMNS)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_excel(output_path, index=False, engine="openpyxl")
@@ -1518,7 +1560,9 @@ Ground Truth ist pro Fall optional — fehlt sie, zeigt `review.xlsx` explizit
 "kein Judge-Urteil möglich" statt einer leeren Zelle.
 
 Alle diese Ordner sind bereits über `.gitignore` (`query_input/`) ausgeschlossen — die
-Patientendaten landen nie im Git-Repo.
+Patientendaten landen nie im Git-Repo. Das gilt auch für `results/`, wo die generierten
+Beschlüsse (abgeleitet aus den echten Fällen) landen — auch dieser Ordner ist per `.gitignore`
+ausgeschlossen.
 
 ## 2. (Optional) Ulm-Flowchart-Vergleich
 
@@ -1530,9 +1574,17 @@ Nur nötig, wenn ihr Standard- vs. Ulm-Flowchart für eine Teilmenge LYM/LEU-Fä
    `CASE_GROUPS["leu_real"]["ulm_case_ids"]` die Case-IDs eintragen (Dateiname ohne `.docx`, z.B.
    `["fall_012", "fall_045"]`) — die ~5 Fälle, die zusätzlich mit dem Ulm-Flowchart laufen sollen.
 
+Falls `ulm_case_ids` befüllt ist, aber `data/flowchart_ulm/flowchart.txt` fehlt, bricht der Lauf
+nicht ab: es gibt eine deutliche Warnung im Log, und nur der Standard-vs-Ulm-Vergleich für die
+betroffene Gruppe wird komplett übersprungen — die normalen Läufe dieser Gruppe laufen trotzdem
+durch.
+
 Diese Läufe verwenden deutlich mehr Prompt-Tokens (ein kombiniertes Mehr-Entitäten-Dokument statt
-eines Einzel-Entity-Flowcharts) — `review.xlsx` und `report.html` weisen das explizit aus, damit
-es nicht als "Modell ist langsamer" missverstanden wird.
+eines Einzel-Entity-Flowcharts) — `review.xlsx` weist das explizit in der Spalte
+"kontext_anmerkung" aus, damit es beim Lesen nicht als "Modell ist langsamer" missverstanden
+wird. (`report.html`s Ulm-Vergleichschart zeigt nur Tokens/Sekunde, also die reine
+Generierungsgeschwindigkeit — nicht die Prompt-Größe; die Token-Anmerkung steht nur in
+`review.xlsx`.)
 
 ## 3. Smoke-Test (immer zuerst!)
 
@@ -1540,9 +1592,12 @@ es nicht als "Modell ist langsamer" missverstanden wird.
 HemaGuide_venv/bin/python bench_spark.py --smoke-test
 ```
 
-Läuft in wenigen Minuten durch: je 1 Fall aus jeder der drei Gruppen, nur mit `gpt-oss:20b`,
-komplett inklusive Judge-Bewertung. Ergebnis liegt unter `results/bench_spark_smoketest/<gruppe>/`.
-Erst wenn das ohne Fehler durchläuft, den vollen Lauf starten.
+Läuft in wenigen Minuten durch: je 1 Fall aus jeder der drei Gruppen, mit `gpt-oss:20b` als
+Entscheidungsmodell. Der Judge ("Maester Truesight") läuft aber auch im Smoke-Test mit dem
+echten `gpt-oss:120b`, nicht mit dem schnellen Smoke-Test-Modell — ein kaputtes Judge-Setup soll
+hier auffallen und nicht erst mitten im mehrstündigen vollen Lauf. Ergebnis liegt unter
+`results/bench_spark_smoketest/<gruppe>/`. Erst wenn das ohne Fehler durchläuft, den vollen Lauf
+starten.
 
 ## 4. Voller Lauf
 
@@ -1555,9 +1610,12 @@ HemaGuide_venv/bin/python bench_spark.py
 # Trennen mit Strg+B, D — später wieder verbinden mit: tmux attach -t bench
 ```
 
-Der Lauf ist resumable: bricht er ab (Absturz, Internet weg für einen ADVANCED/MOLECULAR-Fall,
-manuell gestoppt), einfach denselben Befehl erneut ausführen — bereits fertige Fall×Modell-
-Kombinationen werden übersprungen, nur Fehlendes wird nachgeholt.
+Der Lauf ist resumable: egal ob er komplett abbricht (Absturz, Internet weg für einen
+ADVANCED/MOLECULAR-Fall, manuell gestoppt) oder nur eine einzelne Fall×Modell-Kombination
+fehlschlägt (z.B. kurzer Netzwerkaussetzer) — einfach denselben Befehl erneut ausführen. Nur
+erfolgreich abgeschlossene Fall×Modell-Kombinationen werden übersprungen; jede fehlgeschlagene
+wird beim nächsten Lauf automatisch neu versucht, auch mitten in einem ansonsten erfolgreichen
+Durchlauf.
 
 ## 5. Ergebnisse
 
@@ -1571,9 +1629,20 @@ results/bench_spark/leu_real/report.html
 ```
 
 `report.html` einfach im Browser öffnen (funktioniert offline, Plotly ist eingebettet).
-`review.xlsx` hat pro Fall×Modell eine Zeile, inkl. Maester Truesights Grounding- und
-Korrektheits-Voreinschätzung (bei fehlender Ground Truth: "kein Judge-Urteil möglich") — die
-beiden letzten Spalten sind für euren manuellen Check.
+`review.xlsx` hat pro Fall×Modell eine Zeile (bzw. bis zu drei bei Heidelberg-Fällen mit
+Plain-Ablation, oder bei Ulm-Fällen: Standard- und Ulm-Lauf stehen als getrennte Zeilen
+nebeneinander), inkl. Maester Truesights Grounding- und Korrektheits-Voreinschätzung (bei
+fehlender Ground Truth: "kein Judge-Urteil möglich") — die beiden letzten Spalten
+("korrekt_manuell", "anmerkung_manuell") sind für euren manuellen Check. Ungültige
+Steuerzeichen in Modell-Ausgaben werden dabei automatisch entfernt, und eine einzelne
+beschädigte Ergebnisdatei lässt `review.xlsx` nicht komplett scheitern (wird übersprungen, mit
+Warnung im Log).
+
+**Wichtig:** `review.xlsx` wird bei jedem Lauf aus den Rohdaten neu aufgebaut — eure Einträge in
+"korrekt_manuell"/"anmerkung_manuell" gehen dabei aber **nicht** verloren, auch wenn ihr das
+Skript erneut laufen lasst (z. B. um eine unterbrochene Gruppe fertigzustellen): das Skript liest
+vor dem Neuschreiben die vorhandene Datei ein und übernimmt eure Notizen anhand von
+Fall-ID/Modell/Modus wieder in die neue Version.
 ```
 
 - [ ] **Step 2: Commit**
