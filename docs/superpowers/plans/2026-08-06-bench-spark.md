@@ -1252,7 +1252,9 @@ out = Path('results/_tmp_report_check/report.html')
 build_report_html(raw_dir, 'smoke', out)
 assert out.exists()
 text = out.read_text(encoding='utf-8')
-assert 'Tokens/Sekunde' in text
+# Plotly JSON-escapes forward slashes in the embedded figure spec (Tokens/Sekunde ->
+# Tokens/Sekunde), so check both words rather than the literal slash.
+assert 'Tokens' in text and 'Sekunde' in text, 'chart title text missing'
 assert 'plotly' in text.lower()
 assert '2 Läufe, 1 Fehler' in text, text  # error count surfaced in the summary line
 print('OK', out.stat().st_size, 'bytes')
