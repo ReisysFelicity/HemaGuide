@@ -1,6 +1,7 @@
 """Builds review.xlsx for one group: one row per case × model × run_label, with the judge's
 pre-assessment and empty columns for the human reviewer."""
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,17 @@ COLUMNS = [
     "korrektheit_notiz", "echter_beschluss", "kontext_anmerkung", "tokens_pro_sekunde",
     "fehler", "korrekt_manuell", "anmerkung_manuell",
 ]
+
+# Control characters openpyxl refuses to write to a cell (XML 1.0 doesn't allow them). A
+# quantized/experimental local model can plausibly emit these in free-text output — stripping
+# them keeps one garbled cell from destroying the whole review.xlsx after a multi-hour run.
+_ILLEGAL_XLSX_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _xlsx_safe(text) -> str:
+    if not text:
+        return ""
+    return _ILLEGAL_XLSX_CHARS.sub("", str(text))
 
 
 def _mode_and_source(run_label: str) -> tuple:
@@ -39,16 +51,16 @@ def build_review_rows(raw_records: list, judge_verdicts: dict, ground_truths: di
             "modus": modus,
             "flowchart_quelle": source,
             "model": rec["model"],
-            "generierter_beschluss": rec.get("konferenzbeschluss") or "",
-            "generierte_begruendung": rec.get("begruendung") or "",
+            "generierter_beschluss": _xlsx_safe(rec.get("konferenzbeschluss")),
+            "generierte_begruendung": _xlsx_safe(rec.get("begruendung")),
             "grounding_urteil": verdict.get("grounding", ""),
-            "grounding_notiz": verdict.get("grounding_notiz", ""),
+            "grounding_notiz": _xlsx_safe(verdict.get("grounding_notiz", "")),
             "korrektheit_urteil": verdict.get("korrektheit", ""),
-            "korrektheit_notiz": verdict.get("korrektheit_notiz", ""),
-            "echter_beschluss": ground_truths.get(rec["case_id"]) or "",
+            "korrektheit_notiz": _xlsx_safe(verdict.get("korrektheit_notiz", "")),
+            "echter_beschluss": _xlsx_safe(ground_truths.get(rec["case_id"])),
             "kontext_anmerkung": ULM_TOKEN_NOTE if rec["run_label"] == "ulm" else "",
             "tokens_pro_sekunde": round(metrics.get("tokens_per_second", 0.0), 1),
-            "fehler": rec.get("error") or "",
+            "fehler": _xlsx_safe(rec.get("error")),
             "korrekt_manuell": "",
             "anmerkung_manuell": "",
         })
@@ -61,8 +73,14 @@ def write_review_sheet(raw_dir: Path, judge_verdicts: dict, ground_truths: dict,
         if not model_dir.is_dir():
             continue
         for f in sorted(model_dir.glob("*.json")):
-            with open(f, "r", encoding="utf-8") as fh:
-                raw_records.append(json.load(fh))
+            # A single corrupt/partially-written raw file (e.g. an I/O error mid-write during a
+            # multi-hour run) must not take down the whole review.xlsx — skip and keep going,
+            # same error-isolation philosophy as pipeline.py's per-case try/except.
+            try:
+                with open(f, "r", encoding="utf-8") as fh:
+                    raw_records.append(json.load(fh))
+            except (json.JSONDecodeError, OSError) as e:
+                print(f"WARNUNG: konnte {f} nicht lesen, wird übersprungen: {e}")
 
     rows = build_review_rows(raw_records, judge_verdicts, ground_truths)
     df = pd.DataFrame(rows, columns=COLUMNS)
