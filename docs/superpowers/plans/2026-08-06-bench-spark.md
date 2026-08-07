@@ -1537,7 +1537,7 @@ es nicht als "Modell ist langsamer" missverstanden wird.
 ## 3. Smoke-Test (immer zuerst!)
 
 ```bash
-HemaGuide_venv/Scripts/python.exe bench_spark.py --smoke-test
+HemaGuide_venv/bin/python bench_spark.py --smoke-test
 ```
 
 Läuft in wenigen Minuten durch: je 1 Fall aus jeder der drei Gruppen, nur mit `gpt-oss:20b`,
@@ -1551,7 +1551,7 @@ Ganze in `tmux` starten, damit ein Verbindungsabbruch den Lauf nicht killt:
 
 ```bash
 tmux new -s bench
-HemaGuide_venv/Scripts/python.exe bench_spark.py
+HemaGuide_venv/bin/python bench_spark.py
 # Trennen mit Strg+B, D — später wieder verbinden mit: tmux attach -t bench
 ```
 
