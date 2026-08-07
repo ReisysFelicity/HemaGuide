@@ -117,10 +117,12 @@ def run_case(
             "begruendung": decision.get("begründung"), "context_text": context_text,
             "metrics": totals, "memory_bytes": memory_bytes, "error": None,
         }
+        # Clear any stale error marker *before* writing the success record: if something between
+        # these two lines were to fail, neither file would be left behind, which correctly
+        # triggers a retry on the next run — rather than success-record-plus-stale-error-record,
+        # which would incorrectly look done while also showing a misleading failure.
+        _error_path(output_dir, model, case_id, run_label).unlink(missing_ok=True)
         src.save_json(_raw_path(output_dir, model, case_id, run_label), record)
-        error_path = _error_path(output_dir, model, case_id, run_label)
-        if error_path.exists():
-            error_path.unlink()
     except Exception:
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": run_label,
@@ -161,10 +163,11 @@ def run_plain_case(case: Dict, model: str, group: str, output_dir: Path) -> Opti
             "context_text": _decision_context_from_prompt(output_dir, case_id, model, run_label),
             "metrics": totals, "memory_bytes": instr.sample_memory(model), "error": None,
         }
+        # See run_case's comment: clearing the stale error marker before writing the success
+        # record keeps the crash-in-between case self-healing (retry) rather than leaving a
+        # correct success record next to a misleading leftover error record.
+        _error_path(output_dir, model, case_id, run_label).unlink(missing_ok=True)
         src.save_json(_raw_path(output_dir, model, case_id, run_label), record)
-        error_path = _error_path(output_dir, model, case_id, run_label)
-        if error_path.exists():
-            error_path.unlink()
     except Exception:
         record = {
             "case_id": case_id, "group": group, "model": model, "run_label": run_label,
