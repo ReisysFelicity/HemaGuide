@@ -38,8 +38,14 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
     # group — reset to a neutral tag first so those calls aren't attributed to whatever tag was
     # last active (e.g. the previous group's last case, if this isn't the first group).
     instr.set_tag(None)
-    query_files = [f for f in group_cfg["input"].glob("*.docx") if not f.name.startswith("~")]
-    cases = extract_group_cases(group_cfg["input"], cfg.LLM_MODE, cfg.LLM_API_KEY)
+    query_files = sorted(f for f in group_cfg["input"].glob("*.docx") if not f.name.startswith("~"))
+    # Slice *before* extraction, not after: extraction is an LLM call per document, so
+    # --smoke-test (case_limit=1) must only ever extract the file(s) it's actually going to run,
+    # not the whole group — otherwise a smoke test on a group with many real cases silently takes
+    # as long as the full run's extraction phase before it even gets to the actual check.
+    if case_limit:
+        query_files = query_files[:case_limit]
+    cases = extract_group_cases(query_files, cfg.LLM_MODE, cfg.LLM_API_KEY)
     instr.clear_tag(None)  # drop extraction-phase calls now that their metrics are irrelevant
     if len(cases) < len(query_files):
         extracted_stems = {Path(c.get("source_file", "")).stem for c in cases}
@@ -48,8 +54,6 @@ def _run_group(group: str, group_cfg: dict, models: list, output_dir: Path, case
             f"{len(failed)}/{len(query_files)} Fall/Fälle in {group} konnten nicht extrahiert "
             f"werden und fehlen in allen Ergebnissen dieser Gruppe: {', '.join(sorted(failed))}"
         )
-    if case_limit:
-        cases = cases[:case_limit]
     if not cases:
         logger.warning(f"Keine Fälle in {group_cfg['input']} gefunden — Gruppe übersprungen.")
         return

@@ -12,10 +12,11 @@ EXTRACTION_MODEL = "gpt-oss:20b"
 EXTRACTED_CACHE_DIR = Path("extracted_data/query_input")
 
 
-def extract_group_cases(input_dir: Path, llm_mode: str, api_key: str) -> List[Dict]:
-    """Extract every .docx in input_dir (cached by filename stem, safe to call once per group
-    even if stems repeat across groups is avoided by the caller using distinct case IDs)."""
-    query_files = sorted(f for f in input_dir.glob("*.docx") if not f.name.startswith("~"))
+def extract_group_cases(query_files: List[Path], llm_mode: str, api_key: str) -> List[Dict]:
+    """Extract exactly the given .docx files (cached by filename stem). The caller is
+    responsible for globbing/filtering/limiting the file list — e.g. --smoke-test slices it down
+    to one file per group *before* calling this, so extraction (an LLM call per document) only
+    ever runs on files that are actually going to be used, not the whole group."""
     if not query_files:
         return []
     process_query_documents(
